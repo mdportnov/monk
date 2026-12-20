@@ -85,6 +85,16 @@
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode|locale|fontScale|density"
             android:theme="@style/Theme.Monk.Intercept" />
 
+        <!-- A see-through window for the sheets a shade tile opens; never in Recents. -->
+        <activity
+            android:name=".tiles.TileSheetActivity"
+            android:exported="false"
+            android:taskAffinity="com.mdportnov.monk.tiles"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
+            android:theme="@style/Theme.Monk.Sheet" />
+
         <!-- Warn if the service did not survive a reboot or an update. -->
         <receiver
             android:name=".BootReceiver"

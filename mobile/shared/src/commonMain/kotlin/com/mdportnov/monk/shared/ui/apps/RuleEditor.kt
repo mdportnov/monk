@@ -1,5 +1,7 @@
 package com.mdportnov.monk.shared.ui.apps
 
+import com.mdportnov.monk.shared.ui.components.InlineTimePicker
+import com.mdportnov.monk.shared.ui.components.ActionSheet
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -24,7 +26,7 @@ import com.mdportnov.monk.shared.model.TimeRule
 import com.mdportnov.monk.shared.ui.components.DayToggleRow
 import com.mdportnov.monk.shared.ui.components.Segments
 import com.mdportnov.monk.shared.ui.components.Hint
-import com.mdportnov.monk.shared.ui.components.TimePickerDialog
+import com.mdportnov.monk.shared.ui.components.TimePickerSheet
 import com.mdportnov.monk.shared.ui.components.formatMinute
 
 /** Create or edit one time rule. */
@@ -44,10 +46,21 @@ fun RuleEditorDialog(
     // fires, and nothing else on this dialog hints that the base hours exist.
     val dead = remember(rule, schedule) { !rule.everAppliesUnder(schedule) }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (isNew) s.ruleNew else s.ruleEdit) },
-        text = {
+    val which = picking
+    ActionSheet(
+        title = if (which == null) (if (isNew) s.ruleNew else s.ruleEdit) else if (which == "start") s.from else s.to,
+        onDismiss = onDismiss,
+        confirmText = s.done,
+        onConfirm = { onSave(rule) },
+        secondary = onDelete?.let { s.delete to it },
+        showActions = which == null,
+    ) {
+        if (which != null) {
+            InlineTimePicker(if (which == "start") rule.startMinute else rule.endMinute, s.done) { m ->
+                rule = if (which == "start") rule.copy(startMinute = m) else rule.copy(endMinute = m)
+                picking = null
+            }
+        } else {
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Segments(
                     options = listOf(RuleMode.BLOCK to s.ruleBlock, RuleMode.PAUSE to s.rulePause, RuleMode.FREE to s.ruleFree),
@@ -74,24 +87,7 @@ fun RuleEditorDialog(
                     )
                 }
             }
-        },
-        confirmButton = { TextButton(onClick = { onSave(rule) }) { Text(s.done) } },
-        dismissButton = {
-            Row {
-                if (onDelete != null) TextButton(onClick = onDelete) { Text(s.delete, color = MaterialTheme.colorScheme.error) }
-                TextButton(onClick = onDismiss) { Text(s.cancel) }
-            }
-        },
-    )
-    picking?.let { which ->
-        TimePickerDialog(
-            title = if (which == "start") s.from else s.to,
-            minuteOfDay = if (which == "start") rule.startMinute else rule.endMinute,
-            confirmLabel = s.done,
-            cancelLabel = s.cancel,
-            onDismiss = { picking = null },
-            onConfirm = { m -> rule = if (which == "start") rule.copy(startMinute = m) else rule.copy(endMinute = m); picking = null },
-        )
+        }
     }
 }
 

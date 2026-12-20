@@ -210,8 +210,25 @@ data class MonkConfig(
     val focusUntil: Long = 0,
     val focusStartedAt: Long = 0,
     val pauseStartedAt: Long = 0,
-    /** Epoch millis when a break was cut short by hand; a break that ran out ends at [pausedUntil]. */
+    /**
+     * Epoch millis when the last break or switch-off was ended by hand or settled; one that simply
+     * ran out ends at [pausedUntil] / [offUntil] without anything being written.
+     */
     val lastBreakEndedAt: Long = 0,
+    /** Epoch millis the running switch-off began. 0 when the switch is on, or from an older build. */
+    val offStartedAt: Long = 0,
+    /** How long the break or switch-off recorded in [lastBreakEndedAt] lasted; sizes the auto cooldown. */
+    val lastSofteningMs: Long = 0,
+    /**
+     * The wait after a break or a switch-off before the next one, in minutes. [COOLDOWN_AUTO] =
+     * as long as the last one lasted, held between [MIN_COOLDOWN_MS] and [MAX_COOLDOWN_MS].
+     */
+    val breakCooldownMinutes: Int = COOLDOWN_AUTO,
+    /**
+     * [breakCooldownMinutes] as it stood when the last break or switch-off began. The cooldown it
+     * owes is fixed then, so lowering the setting mid-break cannot shorten a wait already owed.
+     */
+    val softeningCooldownMinutes: Int = COOLDOWN_AUTO,
     val theme: ThemeMode = ThemeMode.SYSTEM,
     /** "system", "en" or "ru". */
     val language: String = "system",
@@ -302,11 +319,30 @@ data class MonkConfig(
     fun leadingRoutine(now: Long, dayIso: Int, minuteOfDay: Int): Routine? =
         runningRoutine(now) ?: routinesInForce(now, dayIso, minuteOfDay).minByOrNull { it.mode.ordinal }
 
-    /** When the last break ended, by the clock or by hand; 0 if there was none. */
-    fun breakEndedAt(now: Long): Long = maxOf(lastBreakEndedAt, if (pausedUntil in 1..now) pausedUntil else 0L)
+    /**
+     * The last break or switch-off that is over, as (end, length): whichever was recorded by hand
+     * or on settling, a break that ran out at [pausedUntil], or an off that ran out at [offUntil]
+     * and has not been written back yet. null if there was none.
+     */
+    private fun lastSoftening(now: Long): Pair<Long, Long>? = listOfNotNull(
+        (lastBreakEndedAt to lastSofteningMs).takeIf { lastBreakEndedAt > 0 },
+        (pausedUntil to spanOf(pauseStartedAt, pausedUntil)).takeIf { pausedUntil in 1..now },
+        (offUntil to spanOf(offStartedAt, offUntil)).takeIf { !enabled && offUntil in 1..now },
+    ).maxByOrNull { it.first }
 
-    /** Epoch millis from which a new break may start; the cooldown is measured from the last one's end. */
-    fun nextBreakAt(now: Long): Long = breakEndedAt(now).let { if (it == 0L) 0L else it + BREAK_COOLDOWN_MS }
+    /** When the last break or switch-off ended, by the clock or by hand; 0 if there was none. */
+    fun breakEndedAt(now: Long): Long = lastSoftening(now)?.first ?: 0L
+
+    /** The wait owed after a softening of [lengthMs]: the setting it began under, or its own length. */
+    fun cooldownFor(lengthMs: Long, minutes: Int = softeningCooldownMinutes): Long =
+        if (minutes > 0) minutes * 60_000L else lengthMs.coerceIn(MIN_COOLDOWN_MS, MAX_COOLDOWN_MS)
+
+    /**
+     * Epoch millis from which a new break or switch-off may start. Both share one cooldown,
+     * measured from the end of whichever came last: the switch is the stronger of the two, so a
+     * cooldown it could skip would be no cooldown at all.
+     */
+    fun nextBreakAt(now: Long): Long = lastSoftening(now)?.let { (end, length) -> end + cooldownFor(length) } ?: 0L
 
     /**
      * A break is a softening, so strict mode and a running routine forbid it; one at a time; and
@@ -314,6 +350,13 @@ data class MonkConfig(
      */
     fun canStartBreak(now: Long) =
         enabled && !isStrict(now) && activeRun(now) == null && !isPaused(now) && now >= nextBreakAt(now)
+
+    /**
+     * Switching off answers to the same rules as a break, and more: it lets go of routines that
+     * hold through a break, so it cannot be stacked on a running break or skip the cooldown.
+     */
+    fun canSwitchOff(now: Long) =
+        !isOff(now) && !isStrict(now) && activeRun(now) == null && !isPaused(now) && now >= nextBreakAt(now)
 
     /** Routines a break would not lift: the card says so before the breath, not after. */
     fun routinesThroughBreak(now: Long, dayIso: Int, minuteOfDay: Int): List<Routine> =
@@ -363,20 +406,41 @@ data class MonkConfig(
         }
         val nextRun = (run ?: legacyFocus)?.takeIf { r -> r.until > now && all.any { it.id == r.routineId } }
         // An off that has run out is stored as on, so nothing reading the raw switch is misled.
-        val offOver = !enabled && offUntil in 1..now
         return copy(
             schemaVersion = CURRENT_SCHEMA,
             routines = all,
             run = nextRun,
             focusUntil = 0,
             focusStartedAt = 0,
-            enabled = enabled || offOver,
-            offUntil = if (offOver) 0 else offUntil,
-        )
+            breakCooldownMinutes = breakCooldownMinutes.takeIf { it in COOLDOWN_CHOICES } ?: COOLDOWN_AUTO,
+        ).settlingOff(now)
     }
 
     /** The break is over from now on, by hand: the cooldown counts from this moment. */
-    fun endingBreak(now: Long): MonkConfig = if (isPaused(now)) copy(pausedUntil = 0, lastBreakEndedAt = now) else this
+    fun endingBreak(now: Long): MonkConfig =
+        if (isPaused(now)) copy(pausedUntil = 0, lastBreakEndedAt = now, lastSofteningMs = spanOf(pauseStartedAt, now)) else this
+
+    /** The switch is on from now on, by hand; an off that was running is recorded for the cooldown. */
+    fun endingOff(now: Long): MonkConfig = when {
+        isOff(now) -> copy(enabled = true, offUntil = 0, offStartedAt = 0, lastBreakEndedAt = now, lastSofteningMs = spanOf(offStartedAt, now))
+        else -> settlingOff(now).copy(enabled = true, offUntil = 0, offStartedAt = 0)
+    }
+
+    /** An off that ran out by itself, written back as on with its end kept for the cooldown. */
+    fun settlingOff(now: Long): MonkConfig {
+        if (enabled || offUntil !in 1..now) return this
+        val recorded = offUntil > lastBreakEndedAt
+        return copy(
+            enabled = true,
+            offUntil = 0,
+            offStartedAt = 0,
+            lastBreakEndedAt = if (recorded) offUntil else lastBreakEndedAt,
+            lastSofteningMs = if (recorded) spanOf(offStartedAt, offUntil) else lastSofteningMs,
+        )
+    }
+
+    /** Every softening is over from now on: the break, and the switch. */
+    fun endingSoftening(now: Long): MonkConfig = endingBreak(now).endingOff(now)
 
     /**
      * Every running timer moved by [deltaMillis]: commitments are measured in elapsed time, so
@@ -387,6 +451,7 @@ data class MonkConfig(
         return copy(
             pausedUntil = pausedUntil.moved(),
             offUntil = offUntil.moved(),
+            offStartedAt = offStartedAt.moved(),
             strictUntil = strictUntil.moved(),
             focusUntil = focusUntil.moved(),
             focusStartedAt = focusStartedAt.moved(),
@@ -399,7 +464,14 @@ data class MonkConfig(
     companion object {
         /** 2 added routines and folded the focus session into one of them. */
         const val CURRENT_SCHEMA = 2
-        const val BREAK_COOLDOWN_MS = 30 * 60_000L
+        /** [breakCooldownMinutes]: the wait is as long as the last softening, within the bounds below. */
+        const val COOLDOWN_AUTO = 0
+        const val MIN_COOLDOWN_MS = 15 * 60_000L
+        const val MAX_COOLDOWN_MS = 60 * 60_000L
+        /** The choices Settings offers besides [COOLDOWN_AUTO]. */
+        val COOLDOWN_CHOICES = listOf(15, 30, 60)
+
+        private fun spanOf(start: Long, end: Long) = if (start in 1..end) end - start else 0L
     }
 }
 
@@ -450,6 +522,20 @@ data class Stats(
     val totalTurnedAway get() = days.sumOf { it.turnedAway }
     val totalOpened get() = days.sumOf { it.opened }
     fun day(date: String) = days.firstOrNull { it.date == date } ?: DayStats(date)
+
+    /**
+     * The same stats seen through one app: every day carries only that app's counts. Hours are
+     * not kept per app, so [DayStats.byHour] is empty here.
+     */
+    fun forApp(packageName: String): Stats = copy(
+        days = days.map { d ->
+            val a = d.byApp[packageName] ?: return@map DayStats(d.date)
+            DayStats(d.date, a.intercepted, a.turnedAway, a.opened, mapOf(packageName to a))
+        },
+    )
+
+    /** Packages that have any pause on record, busiest first. */
+    fun appsOnRecord(): List<String> = perApp(days.map { it.date }).filter { it.second.intercepted > 0 }.map { it.first }
 
     fun opensToday(date: String, packageName: String) = day(date).byApp[packageName]?.opened ?: 0
 

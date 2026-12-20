@@ -9,6 +9,7 @@ import com.mdportnov.monk.shared.model.BlockedApp
 import com.mdportnov.monk.shared.model.MonkConfig
 import com.mdportnov.monk.shared.model.DayStats
 import com.mdportnov.monk.shared.model.RuleMode
+import com.mdportnov.monk.shared.model.Periods
 import com.mdportnov.monk.shared.model.Stats
 import com.mdportnov.monk.shared.model.ThemeMode
 import com.mdportnov.monk.shared.model.TimeRule
@@ -169,16 +170,16 @@ class StressAndCornerCaseTest {
     }
 
     @Test
-    fun ninetyDaysOfThirtyAppsPayloadAndBumpCost() {
+    fun aKeptYearOfThirtyAppsPayloadAndBumpCost() {
         val kv = InMemoryStore()
         val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true; encodeDefaults = true }
-        val stats = bigStats(apps = 30, days = 90)
+        val stats = bigStats(apps = 30, days = Periods.KEPT_DAYS, from = "2025-01-01")
         val blob = json.encodeToString(Stats.serializer(), stats)
         kv.putString("stats", blob)
         val mark = TimeSource.Monotonic.markNow()
         val store = MonkStore(kv)
         val load = mark.elapsedNow()
-        assertEquals(90, store.stats.value.days.size)
+        assertEquals(Periods.KEPT_DAYS, store.stats.value.days.size)
         val mark2 = TimeSource.Monotonic.markNow()
         repeat(10) { store.recordIntercepted("com.example.app0") }
         val bump = mark2.elapsedNow() / 10
@@ -190,26 +191,26 @@ class StressAndCornerCaseTest {
         val streak = store.stats.value.walkAwayStreak(dates)
         val aggregate = mark3.elapsedNow()
         assertEquals(30, perApp.size)
-        // The bump added today as a 91st day, so the oldest day (with its reasons) was evicted.
-        assertEquals(2 * 30 * 89, reasons["BORED"])
+        // The bump added today as one day past the limit, so the oldest day (with its reasons) was evicted.
+        assertEquals(2 * 30 * (Periods.KEPT_DAYS - 1), reasons["BORED"])
         assertEquals(24, byHour.size)
-        assertTrue(streak >= 89)
-        assertTrue(store.stats.value.days.size <= 91)
-        println("stats 30 apps × 90 days: payload=${blob.length / 1024} KB, load=$load, bump(encode+write)=$bump, aggregate(perApp+reasons+byHour+streak)=$aggregate")
+        assertTrue(streak >= Periods.KEPT_DAYS - 1)
+        assertTrue(store.stats.value.days.size <= Periods.KEPT_DAYS + 1)
+        println("stats 30 apps × ${Periods.KEPT_DAYS} days: payload=${blob.length / 1024} KB, load=$load, bump(encode+write)=$bump, aggregate(perApp+reasons+byHour+streak)=$aggregate")
     }
 
     @Test
-    fun statsKeepAtMostNinetyDaysAndPreferTheNewestDates() {
+    fun statsKeepAtMostTheKeptDaysAndPreferTheNewestDates() {
         val kv = InMemoryStore()
         val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true; encodeDefaults = true }
-        // 90 old days plus one dated far in the future (a clock/zone move already wrote it).
-        val old = bigStats(apps = 1, days = 90, from = "2020-01-01")
+        // A full store of old days plus one dated far in the future (a clock/zone move already wrote it).
+        val old = bigStats(apps = 1, days = Periods.KEPT_DAYS, from = "2020-01-01")
         val future = DayStats("2999-12-31", intercepted = 1)
         kv.putString("stats", json.encodeToString(Stats.serializer(), old.copy(days = old.days + future)))
         val store = MonkStore(kv)
         store.recordIntercepted("com.example.app0")
         val days = store.stats.value.days
-        assertEquals(90, days.size)
+        assertEquals(Periods.KEPT_DAYS, days.size)
         assertEquals("2999-12-31", days.last().date, "a future-dated day is never evicted: it is always the newest")
         assertNull(days.firstOrNull { it.date == "2020-01-01" })
     }

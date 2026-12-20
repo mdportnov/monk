@@ -122,7 +122,7 @@ class StateConsistencyTest {
         assertTrue(focus.startRoutine(BuiltInRoutines.FOCUS, t0 + 15 * min))
         assertEquals(0L, focus.config.value.pausedUntil)
         assertTrue(focus.config.value.lastBreakEndedAt >= t0)
-        assertTrue(focus.config.value.nextBreakAt(t0 + 16 * min) >= t0 + MonkConfig.BREAK_COOLDOWN_MS)
+        assertTrue(focus.config.value.nextBreakAt(t0 + 16 * min) >= t0 + MonkConfig.MIN_COOLDOWN_MS)
 
         val strict = MonkStore(InMemoryStore()).apply { upsertApp(insta) }
         assertTrue(strict.pauseProtection(t0 + 30 * min))
@@ -189,19 +189,17 @@ class StateConsistencyTest {
     }
 
     @Test
-    fun switchingOffDuringABreakEndsItByHand() {
+    fun switchingOffCannotBeStackedOnABreakOrSkipItsCooldown() {
         val store = MonkStore(InMemoryStore()).apply { upsertApp(insta) }
         val t0 = nowMillis()
         assertTrue(store.pauseProtection(t0 + 30 * min))
-        assertTrue(store.switchOff(nowMillis() + 60 * 60_000L))
-        val c = store.config.value
-        assertFalse(c.enabled)
-        assertEquals(0L, c.pausedUntil)
-        assertTrue(c.lastBreakEndedAt >= t0)
-        store.switchOn()
+        assertFalse(store.switchOff(nowMillis() + 60 * 60_000L))
         assertTrue(store.config.value.enabled)
-        // On again does not hand out a fresh break right away: the cooldown from the cut-short one holds.
+        store.resumeProtection()
+        // The break just ended: the switch waits out the same cooldown a new break would.
+        assertFalse(store.switchOff(nowMillis() + 60 * 60_000L))
         assertFalse(store.canStartBreak())
+        assertTrue(store.config.value.enabled)
     }
 
     @Test

@@ -1,5 +1,6 @@
 package com.mdportnov.monk.shared.ui.routines
 
+import com.mdportnov.monk.shared.ui.components.ActionSheet
 import com.mdportnov.monk.shared.ui.rememberNow
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
@@ -363,32 +364,25 @@ fun RoutineDetailScreen(
     }
     if (starting) RoutineStartSheet(store, routine, onDismiss = { starting = false })
     if (confirmDelete) {
-        AlertDialog(
-            onDismissRequest = { confirmDelete = false },
-            title = { Text(s.routineDelete) },
-            text = { Text(s.routineDeleteBody(s.routineName(routine))) },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmDelete = false
-                    if (store.deleteRoutine(routine.id)) onClose()
-                    else notice = if (running) s.routineRunningRefused else s.routineStrictRefused
-                }) { Text(s.delete, color = MaterialTheme.colorScheme.error) }
+        ActionSheet(
+            title = s.routineDelete,
+            body = s.routineDeleteBody(s.routineName(routine)),
+            onDismiss = { confirmDelete = false },
+            confirmText = s.delete,
+            destructive = true,
+            onConfirm = {
+                if (store.deleteRoutine(routine.id)) onClose()
+                else notice = if (running) s.routineRunningRefused else s.routineStrictRefused
             },
-            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text(s.cancel) } },
         )
     }
     if (confirmReset) {
-        AlertDialog(
-            onDismissRequest = { confirmReset = false },
-            title = { Text(s.routineReset) },
-            text = { Text(s.routineResetBody(s.routineName(routine))) },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmReset = false
-                    if (!store.resetRoutine(routine.id)) notice = if (running) s.routineRunningRefused else s.routineStrictRefused
-                }) { Text(s.routineReset) }
-            },
-            dismissButton = { TextButton(onClick = { confirmReset = false }) { Text(s.cancel) } },
+        ActionSheet(
+            title = s.routineReset,
+            body = s.routineResetBody(s.routineName(routine)),
+            onDismiss = { confirmReset = false },
+            confirmText = s.routineReset,
+            onConfirm = { if (!store.resetRoutine(routine.id)) notice = if (running) s.routineRunningRefused else s.routineStrictRefused },
         )
     }
 }

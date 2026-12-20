@@ -4,6 +4,7 @@ import kotlin.time.Clock
 import com.mdportnov.monk.shared.model.AppDayStats
 import com.mdportnov.monk.shared.model.BlockPolicy
 import com.mdportnov.monk.shared.model.BuiltInRoutines
+import com.mdportnov.monk.shared.model.Periods
 import com.mdportnov.monk.shared.model.BlockedApp
 import com.mdportnov.monk.shared.model.DayStats
 import com.mdportnov.monk.shared.model.Decision
@@ -230,31 +231,30 @@ class MonkStore(
     fun pauseProtection(untilMillis: Long): Boolean {
         val now = nowMillis()
         if (untilMillis <= now || !canStartBreak(now)) return false
-        updateConfig { it.copy(pausedUntil = untilMillis, pauseStartedAt = now) }
+        updateConfig { it.copy(pausedUntil = untilMillis, pauseStartedAt = now, softeningCooldownMinutes = it.breakCooldownMinutes) }
         return true
     }
 
     fun resumeProtection() = updateConfig { it.endingBreak(nowMillis()) }
 
     /**
-     * The master switch, off until [untilMillis], when it comes back on by itself. Strict mode and
-     * a running routine keep it on; locked apps ignore it anyway.
+     * The master switch, off until [untilMillis], when it comes back on by itself. Strict mode, a
+     * running routine, a running break and the cooldown keep it on; locked apps ignore it anyway.
      */
     fun switchOff(untilMillis: Long): Boolean {
         val now = nowMillis()
-        if (untilMillis <= now) return false
-        if (_config.value.isStrict(now) || _config.value.activeRun(now) != null) return false
-        updateConfig { it.endingBreak(now).copy(enabled = false, offUntil = untilMillis) }
+        if (untilMillis <= now || !_config.value.canSwitchOff(now)) return false
+        updateConfig { it.copy(enabled = false, offUntil = untilMillis, offStartedAt = now, softeningCooldownMinutes = it.breakCooldownMinutes) }
         return true
     }
 
     /** The master switch, on. A break, if one was somehow running, ends here too. */
-    fun switchOn() = updateConfig { it.endingBreak(nowMillis()).copy(enabled = true, offUntil = 0) }
+    fun switchOn() = updateConfig { it.endingSoftening(nowMillis()) }
 
     /** An off that has run out is written back as on, so storage says what the policy already does. */
     fun settleSwitch(now: Long = nowMillis()) {
         val c = _config.value
-        if (!c.enabled && c.offUntil in 1..now) updateConfig { it.copy(enabled = true, offUntil = 0) }
+        if (!c.enabled && c.offUntil in 1..now) updateConfig { it.settlingOff(now) }
     }
 
     /** The wall clock jumped by [deltaMillis]: every deadline follows it, allowances included. */
@@ -344,7 +344,7 @@ class MonkStore(
         val live = current.activeRun(now)
         if (live != null && (live.routineId != id || untilMillis <= live.until)) return false
         val run = RoutineRun(id, live?.startedAt ?: now, untilMillis)
-        updateConfig { it.endingBreak(now).copy(run = run, enabled = true, offUntil = 0) }
+        updateConfig { it.endingSoftening(now).copy(run = run) }
         revokeAllowancesFor(routine)
         return true
     }
@@ -402,7 +402,7 @@ class MonkStore(
         // Already over: nothing to hold, and ending the user's break for it would be all it did.
         if (untilMillis <= now) return
         // Strict mode only ever lengthens: a second, shorter pick must not cut the promise short.
-        updateConfig { it.endingBreak(now).copy(strictUntil = maxOf(it.strictUntil, untilMillis), enabled = true, offUntil = 0) }
+        updateConfig { it.endingSoftening(now).copy(strictUntil = maxOf(it.strictUntil, untilMillis)) }
     }
 
     fun grantAllowance(packageName: String, minutes: Int, now: Long = nowMillis()) {
@@ -463,7 +463,7 @@ class MonkStore(
         val d1 = day(d0).let { d -> d.copy(byApp = d.byApp + (packageName to app(d.byApp[packageName] ?: AppDayStats()))) }
         val label = _config.value.app(packageName)?.label
         val next = Stats(
-            days = (current.days.filter { it.date != date } + d1).sortedBy { it.date }.takeLast(90),
+            days = (current.days.filter { it.date != date } + d1).sortedBy { it.date }.takeLast(Periods.KEPT_DAYS),
             labels = if (label == null) current.labels else current.labels + (packageName to label),
         )
         _stats.value = next

@@ -1,5 +1,7 @@
 package com.mdportnov.monk.shared.ui.routines
 
+import com.mdportnov.monk.shared.ui.components.InlineTimePicker
+import com.mdportnov.monk.shared.ui.components.ActionSheet
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -54,7 +56,7 @@ import com.mdportnov.monk.shared.ui.components.Hint
 import com.mdportnov.monk.shared.ui.components.MonkSheet
 import com.mdportnov.monk.shared.ui.components.Pill
 import com.mdportnov.monk.shared.ui.components.Segments
-import com.mdportnov.monk.shared.ui.components.TimePickerDialog
+import com.mdportnov.monk.shared.ui.components.TimePickerSheet
 import com.mdportnov.monk.shared.ui.components.formatMinute
 import com.mdportnov.monk.shared.ui.components.rememberHaptics
 
@@ -216,10 +218,21 @@ fun WindowEditorDialog(
     var window by remember { mutableStateOf(initial) }
     var picking by remember { mutableStateOf<String?>(null) }
 
-    androidx.compose.material3.AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (isNew) s.windowNew else s.windowEdit) },
-        text = {
+    val which = picking
+    ActionSheet(
+        title = if (which == null) (if (isNew) s.windowNew else s.windowEdit) else if (which == "start") s.from else s.to,
+        onDismiss = onDismiss,
+        confirmText = s.done,
+        onConfirm = { onSave(window.repaired()) },
+        secondary = onDelete?.let { s.delete to it },
+        showActions = which == null,
+    ) {
+        if (which != null) {
+            InlineTimePicker(if (which == "start") window.startMinute else window.endMinute, s.done) { m ->
+                window = if (which == "start") window.copy(startMinute = m) else window.copy(endMinute = m)
+                picking = null
+            }
+        } else {
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 DayToggleRow(s.dayShort, window.days, enabled = true, onToggle = { d, on ->
                     window = window.copy(days = if (on) window.days + d else window.days - d)
@@ -236,27 +249,7 @@ fun WindowEditorDialog(
                     },
                 )
             }
-        },
-        confirmButton = { TextButton(onClick = { onSave(window.repaired()) }) { Text(s.done) } },
-        dismissButton = {
-            Row {
-                if (onDelete != null) TextButton(onClick = onDelete) { Text(s.delete, color = MaterialTheme.colorScheme.error) }
-                TextButton(onClick = onDismiss) { Text(s.cancel) }
-            }
-        },
-    )
-    picking?.let { which ->
-        TimePickerDialog(
-            title = if (which == "start") s.from else s.to,
-            minuteOfDay = if (which == "start") window.startMinute else window.endMinute,
-            confirmLabel = s.done,
-            cancelLabel = s.cancel,
-            onDismiss = { picking = null },
-            onConfirm = { m ->
-                window = if (which == "start") window.copy(startMinute = m) else window.copy(endMinute = m)
-                picking = null
-            },
-        )
+        }
     }
 }
 

@@ -3,6 +3,16 @@
 Sections are keyed by version; `mobile-release.yml` publishes the matching section as the
 release notes, and the app shows them in the update card. Keep entries short and user-facing.
 
+## 1.11.0
+
+- One cooldown for breaks and switching off. Switching protection off no longer skips the wait after a break, and it cannot be stacked on a running break; the card says until when.
+- The wait after a break is as long as the break was, from 15 minutes to an hour, and can be set to a fixed 15, 30 or 60 minutes in Settings → Between breaks. A wait already owed is not shortened by changing the setting.
+- A 30-minute break joins 5, 15 and 60 minutes; "Until tomorrow" is now called "Until midnight", as everywhere else.
+- Stats go week by week and month by month: arrows step through calendar weeks or months, each is compared with the same days of the one before (fewer pauses and more walked away show in green), and a list of the last weeks or months opens any of them.
+- Stats for one app: pick it above the numbers, or tap it in "By app", and every number, chart and comparison is that app's alone.
+- Stats are kept for a year instead of 90 days.
+- No more system dialogs. Every question, from deleting stats to locking an app, is a sheet from the bottom with full-width buttons; time pickers open inside the editor instead of over it. The break and focus tiles open the same sheets as Home, and the break tile now lets you pick its length.
+
 ## 1.10.0
 
 - Switching protection off always has an end: an hour, three hours or until midnight, and then it comes back by itself. An "off" left over from before this version comes back at the next midnight.

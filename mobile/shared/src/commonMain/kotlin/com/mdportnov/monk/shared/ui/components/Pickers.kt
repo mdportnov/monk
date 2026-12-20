@@ -51,7 +51,7 @@ fun DayToggleRow(
 /** A proper clock-face picker; minute of day in, minute of day out. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TimePickerDialog(
+fun TimePickerSheet(
     title: String,
     minuteOfDay: Int,
     confirmLabel: String,
@@ -60,13 +60,14 @@ fun TimePickerDialog(
     onConfirm: (Int) -> Unit,
 ) {
     val state = rememberTimePickerState(initialHour = minuteOfDay / 60, initialMinute = minuteOfDay % 60, is24Hour = true)
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = { Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { TimePicker(state = state) } },
-        confirmButton = { TextButton(onClick = { onConfirm(state.hour * 60 + state.minute) }) { Text(confirmLabel) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(cancelLabel) } },
-    )
+    ActionSheet(
+        title = title,
+        onDismiss = onDismiss,
+        confirmText = confirmLabel,
+        onConfirm = { onConfirm(state.hour * 60 + state.minute) },
+    ) {
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { TimePicker(state = state) }
+    }
 }
 
 fun formatMinute(minute: Int): String {

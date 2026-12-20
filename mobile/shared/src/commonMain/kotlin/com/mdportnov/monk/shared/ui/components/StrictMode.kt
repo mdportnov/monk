@@ -108,18 +108,13 @@ private fun StrictChooser(now: Long, onPick: (Int) -> Unit, onDismiss: () -> Uni
 private fun StrictConfirm(store: MonkStore, config: MonkConfig, minutes: Int, now: Long, onDone: () -> Unit) {
     val s = strings
     val haptic = rememberHaptics()
-    AlertDialog(
-        onDismissRequest = onDone,
-        title = { Text(s.strictConfirmTitle) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(s.strictConfirmBody(formatClock(strictEnd(minutes, now))))
-                if (config.isPaused(now)) Hint(s.endsBreakNote)
-                if (config.isOff(now)) Hint(s.turnsOnNote)
-            }
-        },
-        confirmButton = { TextButton(onClick = { haptic.confirm(); store.enableStrict(strictEnd(minutes, nowMillis())); onDone() }) { Text(s.confirm) } },
-        dismissButton = { TextButton(onClick = onDone) { Text(s.cancel) } },
+    ActionSheet(
+        title = s.strictConfirmTitle,
+        body = s.strictConfirmBody(formatClock(strictEnd(minutes, now))),
+        notes = listOfNotNull(s.endsBreakNote.takeIf { config.isPaused(now) }, s.turnsOnNote.takeIf { config.isOff(now) }),
+        onDismiss = onDone,
+        confirmText = s.confirm,
+        onConfirm = { haptic.confirm(); store.enableStrict(strictEnd(minutes, nowMillis())) },
     )
 }
 

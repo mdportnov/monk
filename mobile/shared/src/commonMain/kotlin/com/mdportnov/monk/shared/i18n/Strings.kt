@@ -33,17 +33,26 @@ class Strings(private val ru: Boolean) {
     val pauseFor get() = t("Break", "Перерыв")
     val pause15 get() = t("15 min", "15 мин")
     val pause60 get() = t("1 hour", "1 час")
-    val pauseDay get() = t("Until tomorrow", "До завтра")
+    val pause30 get() = t("30 min", "30 мин")
+    val pauseDay get() = t("Until midnight", "До полуночи")
     val resume get() = t("Resume", "Возобновить")
     val pause5 get() = t("5 min", "5 мин")
     val breakWhat get() = t(
-        "A break switches protection off for a set time: every app on your list opens freely, then protection comes back by itself. Starting one takes the same ten-second breath as switching off, and the next break waits half an hour after the last one ends. Locked apps stay protected.",
-        "Перерыв выключает защиту на время: все приложения из списка открываются свободно, потом защита включается сама. Перед началом — тот же десятисекундный выдох, что и при выключении, а следующий перерыв можно взять через полчаса после конца прошлого. Запертые приложения остаются под защитой.",
+        "A break switches protection off for a set time: every app on your list opens freely, then protection comes back by itself. Starting one takes the same ten-second breath as switching off. After a break or a switch-off the next one waits: by default as long as the last one lasted, 15 minutes to an hour (Settings → Between breaks). Locked apps stay protected.",
+        "Перерыв выключает защиту на время: все приложения из списка открываются свободно, потом защита включается сама. Перед началом — тот же десятисекундный выдох, что и при выключении. После перерыва или выключения следующий можно взять не сразу: по умолчанию через столько же, сколько длился прошлый, от 15 минут до часа (Настройки → Между перерывами). Запертые приложения остаются под защитой.",
     )
     val breakConfirmTitle get() = t("Take a break?", "Взять перерыв?")
     fun breakConfirmBody(time: String) = t("Protection is off until $time: every app on your list opens freely. Breathe first — the same pause you asked for.", "Защита выключится до $time: все приложения из списка будут открываться свободно. Сначала выдох — та же пауза, о которой вы просили.")
     val startBreak get() = t("Start break", "Начать перерыв")
     fun breakCooldown(time: String) = t("Next break from $time", "Следующий перерыв — с $time")
+    fun offCooldown(time: String) = t("Protection can be switched off from $time: a break or a switch-off has just ended.", "Выключить защиту можно с $time: только что закончился перерыв или выключение.")
+    fun offDuringBreak(time: String) = t("A break runs until $time; protection cannot be switched off on top of it.", "Идёт перерыв до $time, поверх него защиту не выключить.")
+    val cooldownTitle get() = t("Between breaks", "Между перерывами")
+    val cooldownHint get() = t(
+        "How long to wait after a break or a switch-off before the next one. Auto: as long as the last one lasted, 15 min to 1 hour.",
+        "Сколько ждать после перерыва или выключения, прежде чем взять новый. «Авто» — столько же, сколько длился прошлый, от 15 минут до часа.",
+    )
+    val cooldownAuto get() = t("Auto", "Авто")
     val offConfirmTitle get() = t("Switch protection off?", "Выключить защиту?")
     val offConfirmBody get() = t("Until then every app on your list opens freely, routines included. Breathe first — the same pause you asked for.", "До этого времени все приложения из списка открываются свободно, ритуалы тоже отпускают. Сначала выдох — та же пауза, о которой вы просили.")
     val offNoBreathBody get() = t("Outside protection hours the rest is already open; this lets routines go too, until then.", "Вне часов защиты остальное и так открыто, а выключение до этого времени отпустит и ритуалы.")
@@ -370,7 +379,8 @@ class Strings(private val ru: Boolean) {
     val dynamicColorHint get() = t("Material You palette from your wallpaper.", "Палитра Material You из ваших обоев.")
     val data get() = t("Data", "Данные")
     val resetStats get() = t("Reset statistics", "Сбросить статистику")
-    val resetStatsConfirm get() = t("Delete all statistics? Apps and settings stay.", "Удалить всю статистику? Приложения и настройки останутся.")
+    val resetStatsTitle get() = t("Delete statistics?", "Удалить статистику?")
+    val resetStatsConfirm get() = t("Every pause, reason and day on the charts is erased for good. Your apps and settings stay.", "Все паузы, причины и дни на графиках сотрутся насовсем. Приложения и настройки останутся.")
     val delete get() = t("Delete", "Удалить")
     val about get() = t("About", "О приложении")
     val madeWithUrl get() = "https://mikeportnov.com"
@@ -412,7 +422,40 @@ class Strings(private val ru: Boolean) {
 
     // Stats
     val statsToday get() = t("Today", "Сегодня")
-    val statsWeek get() = t("7 days", "7 дней")
+    val statsWeek get() = t("Week", "Неделя")
+    val weekThis get() = t("This week", "Эта неделя")
+    val weekLast get() = t("Last week", "Прошлая неделя")
+    private val monthShort: List<String> = if (ru) listOf("янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек") else listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+    /** "14–20 Dec", "29 Dec – 4 Jan" / "14–20 дек", "29 дек – 4 янв". */
+    fun weekRange(startDay: Int, startMonth: Int, endDay: Int, endMonth: Int): String =
+        if (startMonth == endMonth) "$startDay–$endDay ${monthShort[endMonth - 1]}" else "$startDay ${monthShort[startMonth - 1]} – $endDay ${monthShort[endMonth - 1]}"
+    val previousPeriod get() = t("Earlier", "Раньше")
+    val nextPeriod get() = t("Later", "Позже")
+    val statsMonth get() = t("Month", "Месяц")
+    val monthThis get() = t("This month", "Этот месяц")
+    val monthLast get() = t("Last month", "Прошлый месяц")
+    private val monthNames: List<String> = if (ru) listOf("Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь") else listOf("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December")
+    fun monthName(month: Int, year: Int?) = if (year == null) monthNames[month - 1] else "${monthNames[month - 1]} $year"
+    fun vsPrevious(month: Boolean, inProgress: Boolean) = when {
+        month && inProgress -> t("Against the same days last month", "К тем же дням прошлого месяца")
+        month -> t("Against the month before", "К месяцу до этого")
+        inProgress -> t("Against the same days last week", "К тем же дням прошлой недели")
+        else -> t("Against the week before", "К неделе до этого")
+    }
+    val byMonth get() = t("Month by month", "По месяцам")
+    val byMonthHint get() = t(
+        "Pauses per month and the share you walked away from. Tap a month to open it.",
+        "Паузы за месяц и доля, в которых вы удержались. Нажмите на месяц, чтобы открыть его.",
+    )
+    fun deltaPauses(d: Int) = t("Pauses ${signed(d)}", "Пауз ${signed(d)}")
+    fun deltaWalkAway(pp: Int) = t("walked away ${signed(pp)} pp", "удержались ${signed(pp)} п.п.")
+    fun deltaOpened(d: Int) = t("opened ${signed(d)}", "открыли ${signed(d)}")
+    private fun signed(n: Int) = if (n > 0) "+$n" else if (n < 0) "−${-n}" else "±0"
+    val byWeek get() = t("Week by week", "По неделям")
+    val byWeekHint get() = t(
+        "Pauses per week and the share you walked away from. Tap a week to open it.",
+        "Паузы за неделю и доля, в которых вы удержались. Нажмите на неделю, чтобы открыть её.",
+    )
     val statsAllTime get() = t("All time", "Всё время")
     val intercepted get() = t("Paused", "Пауз")
     val turnedAway get() = t("Walked away", "Удержались")

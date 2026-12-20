@@ -512,7 +512,7 @@ class RoutineTest {
         assertTrue(store.startRoutine(scoped.id, t0 + 15 * min))
         assertEquals(0L, store.config.value.pausedUntil)
         assertTrue(store.config.value.lastBreakEndedAt >= t0)
-        assertTrue(store.config.value.nextBreakAt(t0 + min) >= t0 + MonkConfig.BREAK_COOLDOWN_MS)
+        assertTrue(store.config.value.nextBreakAt(t0 + min) >= t0 + MonkConfig.MIN_COOLDOWN_MS)
         assertNull(store.allowances.value[insta.packageName])
         assertNotNull(store.allowances.value[mail.packageName])
     }

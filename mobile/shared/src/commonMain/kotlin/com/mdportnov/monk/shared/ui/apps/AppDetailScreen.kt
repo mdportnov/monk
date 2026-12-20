@@ -1,5 +1,6 @@
 package com.mdportnov.monk.shared.ui.apps
 
+import com.mdportnov.monk.shared.ui.components.ActionSheet
 import com.mdportnov.monk.shared.ui.rememberNow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -383,25 +384,24 @@ fun AppDetailScreen(store: MonkStore, packageName: String, onClose: () -> Unit, 
         )
     }
     if (confirmLock) {
-        AlertDialog(
-            onDismissRequest = { confirmLock = false },
-            title = { Text(s.lockConfirmTitle) },
-            text = { Text(s.lockConfirmBody) },
-            confirmButton = { TextButton(onClick = { store.upsertApp(app.copy(locked = true)); confirmLock = false }) { Text(s.lock) } },
-            dismissButton = { TextButton(onClick = { confirmLock = false }) { Text(s.cancel) } },
+        ActionSheet(
+            title = s.lockConfirmTitle,
+            body = s.lockConfirmBody,
+            onDismiss = { confirmLock = false },
+            confirmText = s.lock,
+            onConfirm = { store.upsertApp(app.copy(locked = true)) },
         )
     }
     if (confirmRemove) {
-        AlertDialog(
-            onDismissRequest = { confirmRemove = false },
-            title = { Text(s.removeAppTitle) },
-            text = { Text(s.removeAppBody(app.rules.size)) },
-            confirmButton = {
-                // Only leave if it actually went: strict mode refuses, and closing the page on a
-                // refusal would read as "removed" while the app is still watched.
-                TextButton(onClick = { confirmRemove = false; if (store.removeApp(packageName)) onClose() }) { Text(s.remove, color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = { TextButton(onClick = { confirmRemove = false }) { Text(s.cancel) } },
+        ActionSheet(
+            title = s.removeAppTitle,
+            body = s.removeAppBody(app.rules.size),
+            onDismiss = { confirmRemove = false },
+            confirmText = s.remove,
+            destructive = true,
+            // Only leave if it actually went: strict mode refuses, and closing the page on a
+            // refusal would read as "removed" while the app is still watched.
+            onConfirm = { if (store.removeApp(packageName)) onClose() },
         )
     }
 }

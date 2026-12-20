@@ -1,8 +1,6 @@
 package com.mdportnov.monk.tiles
 
-import android.app.AlertDialog
 import android.os.Build
-import android.os.CountDownTimer
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import com.mdportnov.monk.MonkAccessibilityService
@@ -16,7 +14,7 @@ import com.mdportnov.monk.shared.model.MonkConfig
 import com.mdportnov.monk.shared.model.Routine
 import com.mdportnov.monk.shared.model.ProtectionState
 import com.mdportnov.monk.shared.i18n.stringsForSystem
-import com.mdportnov.monk.shared.ui.components.COUNTDOWN_CONFIRM_SECONDS
+import com.mdportnov.monk.tiles.TileSheetActivity.Companion.open
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -73,25 +71,8 @@ class PauseTileService : MonkTileService(TileRegistry.PAUSE) {
         val m = localMoment()
         if (c.state(now, m.dayIso, m.minuteOfDay) == ProtectionState.BREAK) { store.resumeProtection(); return }
         if (!store.canStartBreak(now)) return
-        val s = stringsForSystem()
-        // Fixed when the breath is over, not at the tap: the dialog may stay up a while.
-        val until = { System.currentTimeMillis() + 15 * 60_000L }
-        val dialog = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle(s.breakConfirmTitle)
-            .setMessage(s.breakConfirmBody(formatClock(until() + COUNTDOWN_CONFIRM_SECONDS * 1000L)))
-            .setPositiveButton(s.startBreak) { _, _ -> store.pauseProtection(until()) }
-            .setNegativeButton(s.cancel, null)
-            .create()
-        dialog.setOnShowListener {
-            val button = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-            button.isEnabled = false
-            val timer = object : CountDownTimer(COUNTDOWN_CONFIRM_SECONDS * 1000L, 1000L) {
-                override fun onTick(millisUntilFinished: Long) { button.text = s.countdownWait(((millisUntilFinished + 999) / 1000).toInt()) }
-                override fun onFinish() { button.text = s.startBreak; button.isEnabled = true }
-            }.start()
-            dialog.setOnDismissListener { timer.cancel() }
-        }
-        showDialog(dialog)
+        // The same sheet as on Home: the length is chosen there, behind the same breath.
+        open(TileSheetActivity.breakIntent(this))
     }
 
     /**
@@ -164,44 +145,18 @@ class FocusTileService : MonkTileService(TileRegistry.FOCUS) {
         if (live != null) {
             if (live.routineId != BuiltInRoutines.FOCUS) {
                 val other = c.runningRoutine(now)?.let { s.routineName(it) }.orEmpty()
-                showDialog(
-                    AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                        .setTitle(s.routines)
-                        .setMessage(s.routineAlreadyRunning(other))
-                        .setPositiveButton(s.gotIt, null)
-                        .create(),
-                )
+                open(TileSheetActivity.infoIntent(this, s.routines, s.routineAlreadyRunning(other)))
             }
             return
         }
         val focus = c.routine(BuiltInRoutines.FOCUS)
         val routine = focus?.takeIf { it.enabled && !it.coversNothing && c.apps.isNotEmpty() }
         if (routine == null) {
-            showDialog(
-                AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                    .setTitle(s.tileFocus)
-                    .setMessage(tileBlocker(c, focus, s))
-                    .setPositiveButton(s.gotIt, null)
-                    .create(),
-            )
+            open(TileSheetActivity.infoIntent(this, s.tileFocus, tileBlocker(c, focus, s)))
             return
         }
-        val name = s.routineName(routine)
-        val minutes = routine.manualMinutes.coerceAtLeast(5)
-        val until = now + minutes * 60_000L
-        // Starting one ends a running break and turns protection on: say so where it applies.
-        val notes = listOfNotNull(s.endsBreakNote.takeIf { c.isPaused(now) }, s.turnsOnNote.takeIf { c.isOff(now) })
-        val dialog = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle(s.routineStartTitle(name))
-            .setMessage((listOf(s.routineStartBody(name, formatClock(until))) + notes).joinToString("\n\n"))
-            .setPositiveButton(s.start) { _, _ ->
-                store.startRoutine(routine.id, System.currentTimeMillis() + minutes * 60_000L)
-                // The app under a live pause screen must be judged again right away.
-                MonkAccessibilityService.reevaluateForeground()
-            }
-            .setNegativeButton(s.cancel, null)
-            .create()
-        showDialog(dialog)
+        // The routine's own start sheet: its length, its end time and what it ends, as in the app.
+        open(TileSheetActivity.routineIntent(this, routine.id))
     }
 
     override fun refresh() {

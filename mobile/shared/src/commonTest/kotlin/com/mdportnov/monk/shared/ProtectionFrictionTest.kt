@@ -43,12 +43,12 @@ class ProtectionFrictionTest {
     fun breakCooldownRunsFromTheEndOfTheLastOne() {
         val ended = now - 10 * min
         val ranOut = base.copy(pausedUntil = ended)
-        assertEquals(ended + MonkConfig.BREAK_COOLDOWN_MS, ranOut.nextBreakAt(now))
+        assertEquals(ended + MonkConfig.MIN_COOLDOWN_MS, ranOut.nextBreakAt(now))
         assertFalse(ranOut.canStartBreak(now))
-        assertTrue(ranOut.canStartBreak(ended + MonkConfig.BREAK_COOLDOWN_MS))
+        assertTrue(ranOut.canStartBreak(ended + MonkConfig.MIN_COOLDOWN_MS))
 
         val cutShort = base.copy(pausedUntil = 0, lastBreakEndedAt = ended)
-        assertEquals(ended + MonkConfig.BREAK_COOLDOWN_MS, cutShort.nextBreakAt(now))
+        assertEquals(ended + MonkConfig.MIN_COOLDOWN_MS, cutShort.nextBreakAt(now))
         assertFalse(cutShort.canStartBreak(now))
 
         assertEquals(0L, base.nextBreakAt(now))
@@ -67,7 +67,7 @@ class ProtectionFrictionTest {
         assertTrue(c.lastBreakEndedAt >= t0)
         assertFalse(store.pauseProtection(t0 + 15 * min))
         assertEquals(0L, store.config.value.pausedUntil)
-        assertTrue(store.config.value.nextBreakAt(t0) >= t0 + MonkConfig.BREAK_COOLDOWN_MS)
+        assertTrue(store.config.value.nextBreakAt(t0) >= t0 + MonkConfig.MIN_COOLDOWN_MS)
     }
 
     @Test
@@ -140,5 +140,50 @@ class ProtectionFrictionTest {
         store.shiftTimers(60 * min)
         assertEquals(t0 + 65 * min, store.allowances.value[insta.packageName])
         assertEquals(t0 + 90 * min, store.config.value.run?.until)
+    }
+
+    @Test
+    fun autoCooldownIsAsLongAsTheLastSofteningWithinBounds() {
+        fun ranOut(length: Long) = base.copy(pausedUntil = now - min, pauseStartedAt = now - min - length)
+        assertEquals(now - min + 15 * min, ranOut(5 * min).nextBreakAt(now))
+        assertEquals(now - min + 30 * min, ranOut(30 * min).nextBreakAt(now))
+        assertEquals(now - min + 60 * min, ranOut(2 * 60 * min).nextBreakAt(now))
+    }
+
+    @Test
+    fun aFixedCooldownIsTheOneTheSofteningBeganUnder() {
+        val fixed = base.copy(pausedUntil = now - min, pauseStartedAt = now - 6 * min, softeningCooldownMinutes = 60)
+        assertEquals(now - min + 60 * min, fixed.nextBreakAt(now))
+        // Lowering the setting afterwards does not shorten the wait already owed.
+        assertEquals(now - min + 60 * min, fixed.copy(breakCooldownMinutes = 15).nextBreakAt(now))
+    }
+
+    @Test
+    fun anOffThatRanOutStartsTheSharedCooldown() {
+        val off = base.copy(enabled = false, offStartedAt = now - 61 * min, offUntil = now - min)
+        assertFalse(off.isOff(now))
+        assertEquals(now - min + 60 * min, off.nextBreakAt(now))
+        assertFalse(off.canSwitchOff(now))
+        val settled = off.normalized(now)
+        assertTrue(settled.enabled)
+        assertEquals(now - min, settled.lastBreakEndedAt)
+        assertEquals(now - min + 60 * min, settled.nextBreakAt(now))
+        assertFalse(settled.canStartBreak(now))
+        assertTrue(settled.canStartBreak(now - min + 60 * min))
+    }
+
+    @Test
+    fun switchingOnByHandRecordsTheOffForTheCooldown() {
+        val store = MonkStore(InMemoryStore()).apply { upsertApp(insta) }
+        val t0 = nowMillis()
+        assertTrue(store.switchOff(t0 + 60 * min))
+        assertFalse(store.canStartBreak())
+        store.switchOn()
+        val c = store.config.value
+        assertTrue(c.enabled)
+        assertTrue(c.lastBreakEndedAt >= t0)
+        assertFalse(store.canStartBreak())
+        assertFalse(store.switchOff(nowMillis() + 60 * min))
+        assertTrue(c.nextBreakAt(nowMillis()) >= t0 + MonkConfig.MIN_COOLDOWN_MS)
     }
 }

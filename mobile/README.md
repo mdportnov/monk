@@ -41,8 +41,11 @@ Tap it once anyway, then *App info → ⋮ → Allow restricted settings*. The s
 window owned by the service instead of an Activity: no permission, immune to background-launch
 rules, covers split-screen. It is also the automatic fallback when the Activity never resumes.
 
-**Quick Settings tiles**: "Monk pause" toggles a 15-minute pause, "Monk focus" starts a 30-minute
-focus session after a confirmation. **Service watchdog**: a notification when the accessibility
+**Quick Settings tiles**: "Monk: break" opens the same break sheet as Home (15 minutes picked, the
+rest one tap away) or ends a running break; "Monk: focus" opens the start sheet of the built-in
+Focus routine for its own length. Both open as a sheet over whatever is on screen, never a system
+dialog. Breaks and switching off share one cooldown: by default as long as the last one lasted,
+15 minutes to an hour, or fixed in Settings. **Service watchdog**: a notification when the accessibility
 service is off while apps are watched (on unbind, after boot, after an update); opt-in in Settings.
 
 Known gaps: work-profile clones of a watched app are intercepted too and "Open" launches the

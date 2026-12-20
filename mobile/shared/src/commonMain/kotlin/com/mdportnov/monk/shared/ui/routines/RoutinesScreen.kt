@@ -50,7 +50,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import com.mdportnov.monk.shared.ui.components.DayToggleRow
 import com.mdportnov.monk.shared.ui.components.Hint
 import com.mdportnov.monk.shared.ui.components.SettingRow
-import com.mdportnov.monk.shared.ui.components.TimePickerDialog
+import com.mdportnov.monk.shared.ui.components.TimePickerSheet
 import com.mdportnov.monk.shared.ui.components.formatMinute
 import com.mdportnov.monk.shared.ui.components.HapticSwitch
 import com.mdportnov.monk.shared.ui.components.SectionTitle
@@ -197,7 +197,7 @@ fun RoutinesScreen(
     }
 
     timePick?.let { which ->
-        TimePickerDialog(
+        TimePickerSheet(
             title = if (which == "start") s.from else s.to,
             minuteOfDay = if (which == "start") config.schedule.startMinute else config.schedule.endMinute,
             confirmLabel = s.done,

@@ -156,6 +156,7 @@ internal fun StatusCard(store: MonkStore, config: MonkConfig, permissions: Permi
     LaunchedEffect(notice) { if (notice != null) { delay(2600); notice = null } }
     val haptics = rememberHaptics()
     val lockedCount = config.apps.count { it.locked }
+    val refusal = offRefusal(config, now)
 
     val running = config.activeRun(now) != null
     val look = lookFor(config, now)
@@ -216,6 +217,8 @@ internal fun StatusCard(store: MonkStore, config: MonkConfig, permissions: Permi
                                 haptics.toggle(on)
                                 when {
                                     on -> store.switchOn()
+                                    // Off shares the break's cooldown, and cannot be stacked on a break.
+                                    refusal != null -> { haptics.reject(); notice = refusal }
                                     // The breath is skipped only when there is genuinely nothing
                                     // to soften: no routine in force, no session, no break.
                                     config.state(now, moment.dayIso, moment.minuteOfDay) == ProtectionState.SCHEDULED_OFF -> confirmOff = OFF_NO_BREATH
@@ -265,6 +268,7 @@ internal fun StatusCard(store: MonkStore, config: MonkConfig, permissions: Permi
                                 listOf(
                                     ChipAction(s.pause5) { breakCandidate = 5 },
                                     ChipAction(s.pause15) { breakCandidate = 15 },
+                                    ChipAction(s.pause30) { breakCandidate = 30 },
                                     ChipAction(s.pause60) { breakCandidate = 60 },
                                     ChipAction(s.pauseDay) { breakCandidate = BREAK_UNTIL_MIDNIGHT },
                                 ),
@@ -292,27 +296,7 @@ internal fun StatusCard(store: MonkStore, config: MonkConfig, permissions: Permi
             }
         }
     }
-    breakCandidate?.let { minutes ->
-        // A routine started from a tile, or the cooldown, can take the break away mid-breath.
-        val canBreak = config.canStartBreak(now, moment.dayIso, moment.minuteOfDay)
-        LaunchedEffect(canBreak) { if (!canBreak) breakCandidate = null }
-        // A break weakens protection for the whole list, so it costs the same breath as "off".
-        // Routines that hold through one are named before the breath, not discovered after it.
-        val holds = config.routinesThroughBreak(now, moment.dayIso, moment.minuteOfDay)
-        SoftenSheet(
-            title = s.breakConfirmTitle,
-            body = s.breakSheetBody,
-            options = listOf(5, 15, 60, BREAK_UNTIL_MIDNIGHT).map { m -> SoftenOption(m, breakLabel(m)) { t -> breakUntil(m, t) } },
-            initial = minutes,
-            confirmText = s.startBreak,
-            notes = listOfNotNull(
-                s.lockedStayOn.takeIf { lockedCount > 0 },
-                holds.firstOrNull()?.let { s.breakKeepsRoutine(s.routineName(it)) },
-            ),
-            onConfirm = { until -> store.pauseProtection(until) },
-            onDismiss = { breakCandidate = null },
-        )
-    }
+    breakCandidate?.let { minutes -> BreakSheet(store, config, now, minutes, onDismiss = { breakCandidate = null }) }
     strictPick?.let { pick -> StrictModeFlow(store, config, now, pick, onDone = { strictPick = null }) }
     if (confirmOff != OFF_CLOSED) {
         SwitchOffSheet(lockedCount, breath = confirmOff == OFF_WITH_BREATH, onSwitchOff = { store.switchOff(it) }, onDone = { confirmOff = OFF_CLOSED })
@@ -322,6 +306,36 @@ internal fun StatusCard(store: MonkStore, config: MonkConfig, permissions: Permi
 private const val COUNTDOWN = " countdown"
 
 private const val BREAK_UNTIL_MIDNIGHT = -1
+private val BREAK_CHOICES = listOf(5, 15, 30, 60, BREAK_UNTIL_MIDNIGHT)
+
+/**
+ * The breath before a break, with its length still open: the home card and the shade tile both
+ * land here, so a break costs the same wherever it starts. [initial] is the length tapped first.
+ */
+@Composable
+fun BreakSheet(store: MonkStore, config: MonkConfig, now: Long, initial: Int, onDismiss: () -> Unit) {
+    val s = strings
+    val moment = localMoment()
+    // A routine started from a tile, or the cooldown, can take the break away mid-breath.
+    val canBreak = config.canStartBreak(now, moment.dayIso, moment.minuteOfDay)
+    LaunchedEffect(canBreak) { if (!canBreak) onDismiss() }
+    // A break weakens protection for the whole list, so it costs the same breath as "off".
+    // Routines that hold through one are named before the breath, not discovered after it.
+    val holds = config.routinesThroughBreak(now, moment.dayIso, moment.minuteOfDay)
+    SoftenSheet(
+        title = s.breakConfirmTitle,
+        body = s.breakSheetBody,
+        options = BREAK_CHOICES.map { m -> SoftenOption(m, breakLabel(m)) { t -> breakUntil(m, t) } },
+        initial = initial,
+        confirmText = s.startBreak,
+        notes = listOfNotNull(
+            s.lockedStayOn.takeIf { config.apps.any { it.locked } },
+            holds.firstOrNull()?.let { s.breakKeepsRoutine(s.routineName(it)) },
+        ),
+        onConfirm = { until -> store.pauseProtection(until) },
+        onDismiss = onDismiss,
+    )
+}
 
 private const val OFF_CLOSED = 0
 private const val OFF_WITH_BREATH = 1
@@ -336,8 +350,20 @@ private fun breakLabel(minutes: Int): String {
     return when (minutes) {
         5 -> s.pause5
         15 -> s.pause15
+        30 -> s.pause30
         60 -> s.pause60
         else -> s.pauseDay
+    }
+}
+
+/** Why the switch cannot go off right now, or null when it can. Strict mode and a run lock it instead. */
+@Composable
+private fun offRefusal(config: MonkConfig, now: Long): String? {
+    val s = strings
+    return when {
+        config.isPaused(now) -> s.offDuringBreak(formatClock(config.pausedUntil))
+        !config.isOff(now) && now < config.nextBreakAt(now) -> s.offCooldown(formatClock(config.nextBreakAt(now)))
+        else -> null
     }
 }
 
@@ -485,6 +511,7 @@ internal fun CompactStatus(store: MonkStore, anchor: HeaderAnchor) {
     val haptics = rememberHaptics()
     var confirmOff by remember { mutableStateOf(OFF_CLOSED) }
     val lockedCount = config.apps.count { it.locked }
+    val refusal = offRefusal(config, now)
     val s = strings
     val timed = look.title == null && look.until != null
     // What the bar says once condensed: a proper title, and a live line under it where useful.
@@ -551,6 +578,8 @@ internal fun CompactStatus(store: MonkStore, anchor: HeaderAnchor) {
                     haptics.toggle(on)
                     when {
                         on -> store.switchOn()
+                        // The card under the bar says why; the bar has no room for it.
+                        refusal != null -> haptics.reject()
                         // Same rule as the card: the breath is skipped only when nothing is in force.
                         state == ProtectionState.SCHEDULED_OFF -> confirmOff = OFF_NO_BREATH
                         else -> confirmOff = OFF_WITH_BREATH
@@ -873,7 +902,7 @@ private fun AuroraChip(text: String, p: Palette, modifier: Modifier = Modifier, 
 private class ChipAction(val label: String, val emoji: String = "", val onClick: () -> Unit)
 
 /**
- * "[icon] Break ⓘ  [5 min] [15 min] [1 hour] [Until tomorrow]" — one labelled row of chips.
+ * "[icon] Break ⓘ  [5 min] [15 min] [30 min] [1 hour] [Until midnight]" — one labelled row of chips.
  * Tapping the label opens a rich tooltip that says what the row does.
  */
 @OptIn(ExperimentalMaterial3Api::class)

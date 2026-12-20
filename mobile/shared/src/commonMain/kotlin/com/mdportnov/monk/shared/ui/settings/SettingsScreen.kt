@@ -1,5 +1,6 @@
 package com.mdportnov.monk.shared.ui.settings
 
+import com.mdportnov.monk.shared.ui.components.ActionSheet
 import com.mdportnov.monk.shared.ui.rememberNow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -93,10 +94,11 @@ import com.mdportnov.monk.shared.ui.components.SettingRow
 import com.mdportnov.monk.shared.ui.components.SettingsDivider
 import com.mdportnov.monk.shared.ui.components.SettingsGroup
 import com.mdportnov.monk.shared.ui.components.DayToggleRow
-import com.mdportnov.monk.shared.ui.components.TimePickerDialog
+import com.mdportnov.monk.shared.ui.components.TimePickerSheet
 import com.mdportnov.monk.shared.ui.components.formatMinute
 import com.mdportnov.monk.shared.ui.components.Hint
 import com.mdportnov.monk.shared.ui.components.SliderSetting
+import com.mdportnov.monk.shared.model.MonkConfig
 import com.mdportnov.monk.shared.ui.components.Segments
 import com.mdportnov.monk.shared.ui.components.UpdateCard
 import com.mdportnov.monk.shared.ui.components.StrictModeFlow
@@ -143,6 +145,20 @@ fun SettingsScreen(store: MonkStore, platform: MonkPlatform, scrollState: Scroll
                 value = config.defaultAllowMinutes, unit = s.minutes, range = 1..60, enabled = !strict,
                 onChange = { v -> store.updateConfig { it.copy(defaultAllowMinutes = v) } },
             )
+            SettingsDivider()
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(s.cooldownTitle, style = MaterialTheme.typography.bodyLarge)
+                    Text(s.cooldownHint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Segments(
+                    options = listOf(MonkConfig.COOLDOWN_AUTO to s.cooldownAuto) + MonkConfig.COOLDOWN_CHOICES.map { it to "$it ${s.minutes}" },
+                    selected = config.breakCooldownMinutes,
+                    // A shorter wait is a softening, so strict mode holds it like every other default here.
+                    enabled = !strict,
+                    onSelect = { v -> store.updateConfig { it.copy(breakCooldownMinutes = v) } },
+                )
+            }
         }
 
         SectionTitle(s.pauseScreen)
@@ -381,15 +397,13 @@ fun SettingsScreen(store: MonkStore, platform: MonkPlatform, scrollState: Scroll
     if (showHelp) HowItWorksSheet(onDismiss = { showHelp = false })
     if (strictOpen) StrictModeFlow(store, config, now, StrictPick.Custom, onDone = { strictOpen = false })
     if (confirmReset) {
-        AlertDialog(
-            onDismissRequest = { confirmReset = false },
-            text = { Text(s.resetStatsConfirm) },
-            confirmButton = {
-                TextButton(onClick = { store.resetStats(); platform.clearScreenTime(); confirmReset = false }) {
-                    Text(s.delete, color = MaterialTheme.colorScheme.error)
-                }
-            },
-            dismissButton = { TextButton(onClick = { confirmReset = false }) { Text(s.cancel) } },
+        ActionSheet(
+            title = s.resetStatsTitle,
+            body = s.resetStatsConfirm,
+            onDismiss = { confirmReset = false },
+            confirmText = s.delete,
+            destructive = true,
+            onConfirm = { store.resetStats(); platform.clearScreenTime() },
         )
     }
 }

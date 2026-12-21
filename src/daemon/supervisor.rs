@@ -253,6 +253,26 @@ impl Supervisor {
         Ok(())
     }
 
+    /// Sessions that touch `[since, until)`. The window is capped so a
+    /// careless client cannot make the daemon walk years of log.
+    pub fn history(
+        &self,
+        since: chrono::DateTime<chrono::Utc>,
+        until: chrono::DateTime<chrono::Utc>,
+    ) -> Result<Vec<crate::audit::stats::SessionRecord>> {
+        const MAX_DAYS: i64 = 100;
+        // A session can start this long before the window and still reach into it.
+        const LOOKBACK_DAYS: i64 = 3;
+        if until <= since || until - since > chrono::Duration::days(MAX_DAYS) {
+            return Err(Error::Other(format!("history window must be 1..{MAX_DAYS} days")));
+        }
+        // Reach past both edges: starts before the window, closes after it.
+        let pad = chrono::Duration::days(LOOKBACK_DAYS);
+        let events = self.audit.read_range(since - pad, until + pad)?;
+        let active = self.store.load().ok().flatten().map(|(lock, _)| lock.id);
+        Ok(crate::audit::stats::sessions(&events, since, until, chrono::Utc::now(), active))
+    }
+
     pub fn get_general(&self) -> crate::config::General {
         self.config.read().general.clone()
     }

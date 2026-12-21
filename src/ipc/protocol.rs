@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    audit::stats::{DayUsage, ModeStats},
+    audit::stats::{DayUsage, ModeStats, SessionRecord},
     config::{Config, Limits, Profile},
     session::Session,
 };
@@ -63,6 +63,11 @@ pub enum Request {
     },
     DeleteMode {
         name: String,
+    },
+    /// Focus sessions that touch `[since, until)`, for the history view.
+    History {
+        since: DateTime<Utc>,
+        until: DateTime<Utc>,
     },
     GetGeneral,
     UpdateGeneral {
@@ -135,6 +140,9 @@ pub enum Response {
     ModeStatsData(ModeStats),
     ModeDetailData(Box<ModeDetailPayload>),
     General(crate::config::General),
+    History {
+        sessions: Vec<SessionRecord>,
+    },
     Config(Box<Config>),
     NextScheduled {
         profile: Option<String>,

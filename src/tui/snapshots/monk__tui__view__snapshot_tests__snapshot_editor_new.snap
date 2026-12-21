@@ -12,7 +12,7 @@ expression: "render(&app, 100, 30)"
 │                                                     ││   [ ] 🎵  TikTok  · site + app             │
 │  schedule       no schedule   ⏎ edit                ││   [ ] 👽  Reddit  · site + app             │
 │                                                     ││   [ ] 💼  LinkedIn  · site + app           │
-│  color           —   blue   cyan   green   amber   v││   [ ] 👻  Snapchat  · site + app           │
+│  color           —  ●  ●  ●  ●  ●  ●  ●  ●  ●  ●    ││   [ ] 👻  Snapchat  · site + app           │
 │                                                     ││   [ ] 📌  Pinterest  · site + app          │
 │  advanced       ▸ show raw limits and hooks (⏎)     ││   [ ] 🧵  Threads  · site + app            │
 │                                                     ││   [ ] 🦋  Bluesky  · site + app            │

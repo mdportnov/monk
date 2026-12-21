@@ -2,28 +2,28 @@ version = 1
 
 [[brands]]
 id = "vk"
-name = "ВКонтакте"
+name = "VK"
 category = "social"
 icon = "🌐"
-aliases = ["vkontakte"]
+aliases = ["vkontakte", "вконтакте", "вк"]
 domains = ["vk.com", "www.vk.com", "m.vk.com", "vk.ru", "vkvideo.ru"]
 apps = { ios = ["com.vk.vkclient"], android = ["com.vkontakte.android"] }
 
 [[brands]]
 id = "ok"
-name = "Одноклассники"
+name = "Odnoklassniki"
 category = "social"
 icon = "🌐"
-aliases = ["odnoklassniki"]
+aliases = ["odnoklassniki", "одноклассники", "ок"]
 domains = ["ok.ru", "www.ok.ru", "m.ok.ru", "odnoklassniki.ru"]
 apps = { ios = ["ru.ok.app"], android = ["ru.ok.android"] }
 
 [[brands]]
 id = "dzen"
-name = "Дзен"
+name = "Dzen"
 category = "social"
 icon = "📰"
-aliases = ["yandex_zen"]
+aliases = ["yandex_zen", "дзен"]
 domains = ["dzen.ru", "www.dzen.ru", "zen.yandex.ru"]
 apps = { ios = ["ru.yandex.zen"], android = ["com.yandex.zenkit"] }
 
@@ -32,7 +32,7 @@ id = "pikabu"
 name = "Pikabu"
 category = "social"
 icon = "🐹"
-aliases = []
+aliases = ["пикабу"]
 domains = ["pikabu.ru", "www.pikabu.ru"]
 apps = { ios = ["ru.pikabu.app"], android = ["ru.pikabu.android"] }
 
@@ -41,16 +41,16 @@ id = "rutube"
 name = "RuTube"
 category = "video"
 icon = "📺"
-aliases = []
+aliases = ["рутуб"]
 domains = ["rutube.ru", "www.rutube.ru"]
 apps = { ios = ["ru.rutube.app"], android = ["ru.rutube.app"] }
 
 [[brands]]
 id = "kinopoisk"
-name = "Кинопоиск"
+name = "Kinopoisk"
 category = "video"
 icon = "🎬"
-aliases = []
+aliases = ["кинопоиск"]
 domains = ["kinopoisk.ru", "www.kinopoisk.ru", "hd.kinopoisk.ru"]
 apps = { ios = ["ru.kinopoisk"], android = ["ru.kinopoisk"] }
 
@@ -68,7 +68,7 @@ id = "wildberries"
 name = "Wildberries"
 category = "shopping"
 icon = "🛍"
-aliases = ["wb"]
+aliases = ["wb", "вайлдберриз", "вб"]
 domains = ["wildberries.ru", "www.wildberries.ru", "wb.ru"]
 apps = { ios = ["ru.wildberries.ru"], android = ["com.wildberries.ru"] }
 
@@ -77,34 +77,34 @@ id = "ozon"
 name = "Ozon"
 category = "shopping"
 icon = "📦"
-aliases = []
+aliases = ["озон"]
 domains = ["ozon.ru", "www.ozon.ru"]
 apps = { ios = ["ru.ozon.app.android"], android = ["ru.ozon.app.android"] }
 
 [[brands]]
 id = "yandex_market"
-name = "Яндекс.Маркет"
+name = "Yandex Market"
 category = "shopping"
 icon = "🛒"
-aliases = ["ya_market"]
+aliases = ["ya_market", "яндекс маркет", "маркет"]
 domains = ["market.yandex.ru", "pokupki.market.yandex.ru"]
 apps = { ios = ["ru.yandex.market"], android = ["ru.yandex.market"] }
 
 [[brands]]
 id = "avito"
-name = "Авито"
+name = "Avito"
 category = "shopping"
 icon = "🛒"
-aliases = []
+aliases = ["авито"]
 domains = ["avito.ru", "www.avito.ru", "m.avito.ru"]
 apps = { ios = ["ru.avito"], android = ["com.avito.android"] }
 
 [[brands]]
 id = "habr"
-name = "Хабр"
+name = "Habr"
 category = "productivity_trap"
 icon = "📖"
-aliases = []
+aliases = ["хабр"]
 domains = ["habr.com", "www.habr.com", "habr.ru", "habrahabr.ru"]
 apps = {}
 
@@ -128,10 +128,10 @@ apps = {}
 
 [[brands]]
 id = "yandex_gpt"
-name = "YandexGPT / Алиса"
+name = "YandexGPT / Alice"
 category = "ai"
 icon = "🤖"
-aliases = ["alice"]
+aliases = ["alice", "алиса", "яндекс"]
 domains = ["ya.ru", "yandex.ru", "alice.yandex.ru", "shedevrum.ai"]
 apps = { ios = ["ru.yandex.searchplugin"], android = ["ru.yandex.searchplugin"] }
 
@@ -140,16 +140,16 @@ id = "gigachat"
 name = "GigaChat"
 category = "ai"
 icon = "🤖"
-aliases = ["sber_ai"]
+aliases = ["sber_ai", "гигачат"]
 domains = ["developers.sber.ru", "gigachat.devices.sberbank.ru", "sber.ai"]
 apps = {}
 
 [[brands]]
 id = "fonbet"
-name = "Фонбет"
+name = "Fonbet"
 category = "betting"
 icon = "🎰"
-aliases = []
+aliases = ["фонбет"]
 domains = ["fonbet.ru", "www.fonbet.ru"]
 apps = { android = ["ru.fonbet.sportbook.app"] }
 
@@ -158,6 +158,6 @@ id = "winline"
 name = "Winline"
 category = "betting"
 icon = "🎰"
-aliases = []
+aliases = ["винлайн"]
 domains = ["winline.ru", "www.winline.ru"]
 apps = {}

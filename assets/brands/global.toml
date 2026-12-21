@@ -332,3 +332,255 @@ icon = "📈"
 aliases = ["tv"]
 domains = ["tradingview.com", "www.tradingview.com"]
 apps = { ios = ["com.tradingview.tradingviewapp"], android = ["com.tradingview.tradingviewapp"] }
+
+[[brands]]
+id = "tumblr"
+name = "Tumblr"
+category = "social"
+icon = "📷"
+aliases = []
+domains = ["tumblr.com", "www.tumblr.com"]
+apps = {}
+
+[[brands]]
+id = "9gag"
+name = "9GAG"
+category = "social"
+icon = "😂"
+aliases = ["ninegag"]
+domains = ["9gag.com", "www.9gag.com"]
+apps = {}
+
+[[brands]]
+id = "quora"
+name = "Quora"
+category = "productivity_trap"
+icon = "❓"
+aliases = []
+domains = ["quora.com", "www.quora.com"]
+apps = {}
+
+[[brands]]
+id = "producthunt"
+name = "Product Hunt"
+category = "productivity_trap"
+icon = "🐱"
+aliases = ["ph"]
+domains = ["producthunt.com", "www.producthunt.com"]
+apps = {}
+
+[[brands]]
+id = "kick"
+name = "Kick"
+category = "video"
+icon = "🟩"
+aliases = []
+domains = ["kick.com", "www.kick.com"]
+apps = {}
+
+[[brands]]
+id = "prime_video"
+name = "Prime Video"
+category = "video"
+icon = "🎬"
+aliases = ["amazon_prime", "primevideo"]
+domains = ["primevideo.com", "www.primevideo.com"]
+apps = {}
+
+[[brands]]
+id = "disney_plus"
+name = "Disney+"
+category = "video"
+icon = "🏰"
+aliases = ["disneyplus"]
+domains = ["disneyplus.com", "www.disneyplus.com"]
+apps = {}
+
+[[brands]]
+id = "max"
+name = "Max"
+category = "video"
+icon = "🎬"
+aliases = ["hbo", "hbomax"]
+domains = ["max.com", "www.max.com", "hbomax.com", "play.hbomax.com"]
+apps = {}
+
+[[brands]]
+id = "signal"
+name = "Signal"
+category = "chat"
+icon = "💬"
+aliases = []
+domains = ["signal.org", "www.signal.org"]
+apps = { macos = ["org.whispersystems.signal-desktop"], windows = ["Signal"], linux = ["signal-desktop"], android = ["org.thoughtcrime.securesms"] }
+
+[[brands]]
+id = "viber"
+name = "Viber"
+category = "chat"
+icon = "💜"
+aliases = []
+domains = ["viber.com", "www.viber.com"]
+apps = { macos = ["com.viber.osx"], windows = ["Viber"], android = ["com.viber.voip"] }
+
+[[brands]]
+id = "chess"
+name = "Chess"
+category = "games"
+icon = "♟️"
+aliases = ["chess_com", "lichess"]
+domains = ["chess.com", "www.chess.com", "lichess.org"]
+apps = {}
+
+[[brands]]
+id = "battlenet"
+name = "Battle.net"
+category = "games"
+icon = "🎮"
+aliases = ["blizzard"]
+domains = ["battle.net", "www.battle.net", "blizzard.com", "www.blizzard.com"]
+apps = {}
+
+[[brands]]
+id = "riot"
+name = "Riot Games"
+category = "games"
+icon = "🎮"
+aliases = ["league_of_legends", "lol", "valorant"]
+domains = ["riotgames.com", "www.riotgames.com", "leagueoflegends.com", "www.leagueoflegends.com", "playvalorant.com"]
+apps = {}
+
+[[brands]]
+id = "temu"
+name = "Temu"
+category = "shopping"
+icon = "📦"
+aliases = []
+domains = ["temu.com", "www.temu.com"]
+apps = {}
+
+[[brands]]
+id = "shein"
+name = "Shein"
+category = "shopping"
+icon = "👗"
+aliases = []
+domains = ["shein.com", "www.shein.com"]
+apps = {}
+
+[[brands]]
+id = "etsy"
+name = "Etsy"
+category = "shopping"
+icon = "🧶"
+aliases = []
+domains = ["etsy.com", "www.etsy.com"]
+apps = {}
+
+[[brands]]
+id = "bybit"
+name = "Bybit"
+category = "crypto"
+icon = "🪙"
+aliases = []
+domains = ["bybit.com", "www.bybit.com"]
+apps = {}
+
+[[brands]]
+id = "okx"
+name = "OKX"
+category = "crypto"
+icon = "🪙"
+aliases = []
+domains = ["okx.com", "www.okx.com"]
+apps = {}
+
+[[brands]]
+id = "kraken"
+name = "Kraken"
+category = "crypto"
+icon = "🐙"
+aliases = []
+domains = ["kraken.com", "www.kraken.com", "pro.kraken.com"]
+apps = {}
+
+[[brands]]
+id = "bet365"
+name = "bet365"
+category = "betting"
+icon = "🎰"
+aliases = []
+domains = ["bet365.com", "www.bet365.com"]
+apps = {}
+
+[[brands]]
+id = "stake"
+name = "Stake"
+category = "betting"
+icon = "🎰"
+aliases = []
+domains = ["stake.com", "www.stake.com"]
+apps = {}
+
+[[brands]]
+id = "polymarket"
+name = "Polymarket"
+category = "betting"
+icon = "📊"
+aliases = []
+domains = ["polymarket.com", "www.polymarket.com"]
+apps = {}
+
+[[brands]]
+id = "hinge"
+name = "Hinge"
+category = "dating"
+icon = "💞"
+aliases = []
+domains = ["hinge.co", "www.hinge.co"]
+apps = {}
+
+[[brands]]
+id = "badoo"
+name = "Badoo"
+category = "dating"
+icon = "💞"
+aliases = []
+domains = ["badoo.com", "www.badoo.com"]
+apps = {}
+
+[[brands]]
+id = "okcupid"
+name = "OkCupid"
+category = "dating"
+icon = "💞"
+aliases = []
+domains = ["okcupid.com", "www.okcupid.com"]
+apps = {}
+
+[[brands]]
+id = "deepseek"
+name = "DeepSeek"
+category = "ai"
+icon = "🐋"
+aliases = []
+domains = ["deepseek.com", "chat.deepseek.com", "www.deepseek.com"]
+apps = {}
+
+[[brands]]
+id = "grok"
+name = "Grok"
+category = "ai"
+icon = "🤖"
+aliases = []
+domains = ["grok.com", "www.grok.com"]
+apps = {}
+
+[[brands]]
+id = "character_ai"
+name = "Character.AI"
+category = "ai"
+icon = "🎭"
+aliases = ["characterai", "c_ai"]
+domains = ["character.ai", "www.character.ai", "beta.character.ai"]
+apps = {}

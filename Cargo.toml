@@ -1,6 +1,6 @@
 [package]
 name = "monk-cli"
-version = "0.4.1"
+version = "1.0.0"
 edition = "2021"
 rust-version = "1.82"
 description = "A cross-platform CLI focus & distraction blocker"
@@ -65,7 +65,6 @@ chrono-tz = "0.10.4"
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.29", features = ["signal", "user", "process", "socket", "fs"] }
-libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem"] }
@@ -75,10 +74,13 @@ libc = "0.2"
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSString", "NSArray", "NSSet", "NSError", "NSBundle", "NSDictionary"] }
+objc2-foundation = { version = "0.3", features = ["NSString", "NSArray", "NSSet", "NSError", "NSBundle", "NSDictionary", "NSGeometry", "objc2-core-foundation"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWindow", "NSResponder", "NSAnimation", "NSAnimationContext", "objc2-core-foundation"] }
 objc2-user-notifications = { version = "0.3", features = ["UNUserNotificationCenter", "UNNotificationRequest", "UNNotificationContent", "UNNotificationCategory", "UNNotificationAction", "UNNotificationResponse", "UNNotificationSound", "UNNotificationTrigger", "UNNotification", "UNNotificationSettings", "block2"] }
 tao = "0.36"
 tray-icon = "0.24"
+window-vibrancy = "0.8"
+wry = { version = "0.58", default-features = false }
 
 [package.metadata.binstall]
 # `monk`, not `{ name }`: the release assets are named after the binary, not

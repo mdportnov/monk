@@ -7,6 +7,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-21
+
+### Added
+
+- The macOS menu bar companion is now a full popover instead of a plain
+  menu: start a focus session for a set number of minutes, extend it, stop
+  it, or ask for the emergency exit; create, edit and delete routines with a
+  catalog of sites and apps, a search that also takes any domain or
+  installed app, colours and a weekly schedule; pick the default routine,
+  duration and language; switch launch at login.
+- Statistics in the popover: focused time, sessions and how each ended, by
+  day, week and month, with paging back through earlier periods and a
+  breakdown by routine. Backed by a new `History` request to the background
+  service.
+- Update check against GitHub releases. A new version shows up under the
+  popover's footer with release notes and a one-click update, which runs
+  `monk update` (checksum-verified) and restarts the app.
+- 28 more services in the catalog (Signal, Viber, Kick, Prime Video,
+  Disney+, Max, Chess.com and Lichess, Battle.net, Riot Games, Temu, Shein,
+  Etsy, Bybit, OKX, Kraken, bet365, Stake, Polymarket, Hinge, Badoo,
+  OkCupid, DeepSeek, Grok, Character.AI, Tumblr, 9GAG, Quora, Product Hunt).
+- Four more routine colours: orange, lime, indigo and pink.
+
+### Changed
+
+- Catalog entries carry their English names (VK, Avito, Habr, …); the
+  Russian spellings still match in search.
+- The background service runs every call into its synchronous core on the
+  blocking pool, so a slow tick never delays replies to clients.
+- The service plist names the menu bar app as its owner, so System Settings
+  lists it under monk.
+
+### Fixed
+
+- `install.sh` picked the Android app's release as the latest one and could
+  not install the desktop binary.
+- Installing the service reported success even when launchd refused to load
+  it; it now says to allow monk under Login Items & Extensions.
+- The menu bar's "start the service" action started an unprivileged daemon
+  that could not block anything; it now installs the service with an admin
+  prompt.
+- No more `unsafe` for `chown`/`geteuid` on Unix.
+
 ## [0.4.1] - 2026-11-06
 
 ### Security
@@ -417,7 +460,10 @@ daemon.
   (1.82) check, and quieted an unmaintained-advisory notice for the transitive,
   build-time `proc-macro-error2` dependency. All CI jobs are green.
 
-[Unreleased]: https://github.com/mdportnov/monk/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/mdportnov/monk/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/mdportnov/monk/releases/tag/v1.0.0
+[0.4.1]: https://github.com/mdportnov/monk/releases/tag/v0.4.1
+[0.4.0]: https://github.com/mdportnov/monk/releases/tag/v0.4.0
 [0.3.1]: https://github.com/mdportnov/monk/releases/tag/v0.3.1
 [0.3.0]: https://github.com/mdportnov/monk/releases/tag/v0.3.0
 [0.2.0]: https://github.com/mdportnov/monk/releases/tag/v0.2.0

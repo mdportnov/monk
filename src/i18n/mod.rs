@@ -58,6 +58,27 @@ pub fn lookup(key: &str) -> Cow<'static, str> {
     Cow::Owned(key.to_string())
 }
 
+/// Every string under `prefix` in the current locale, keyed by the rest of
+/// its name, with English filling the gaps. For UIs that draw their own
+/// words, such as the menu bar popover's page.
+pub fn section(prefix: &str) -> Vec<(String, String)> {
+    let locale: &str = &current_locale().lock();
+    let b = bundles();
+    let mut out: HashMap<String, String> = HashMap::new();
+    for lang in ["en", locale] {
+        if let Some(m) = b.get(lang) {
+            for (k, v) in m {
+                if let Some(rest) = k.strip_prefix(prefix) {
+                    out.insert(rest.to_string(), v.clone());
+                }
+            }
+        }
+    }
+    let mut out: Vec<_> = out.into_iter().collect();
+    out.sort();
+    out
+}
+
 pub fn render(key: &str, args: &[(&str, String)]) -> String {
     let mut s = lookup(key).into_owned();
     for (k, v) in args {

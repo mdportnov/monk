@@ -10,7 +10,10 @@
 mod agent;
 mod bundle;
 mod icon;
+mod native;
 mod notify;
+mod popover;
+mod updates;
 
 pub use agent::{
     install as install_agent, spawn_now as launch_detached, uninstall_and_stop as uninstall_agent,
@@ -65,36 +68,43 @@ pub fn refresh_after_update(version: &str) -> Result<bool> {
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Local, Utc};
-use tao::event::{Event, StartCause};
+use chrono::{DateTime, Utc};
+use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS};
-use tray_icon::menu::{
-    CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu,
-};
-use tray_icon::{TrayIcon, TrayIconBuilder};
+use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 use self::icon::Mark;
 use self::notify::{Kind, Notifier};
+use self::popover::{
+    Action, AppView, BrandView, NextView, Popover, RoutineDraft, RoutineView, ScheduleDraft,
+    SessionView, View,
+};
 use crate::ipc::{self, HardModeInfo, ModeSummary, Request, Response};
-use crate::session::Session;
+use crate::session::{Session, SessionState};
 use crate::{Error, Result};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 const FULL_REFRESH: Duration = Duration::from_secs(30);
-/// Where the emergency-exit item goes while a no-exit session runs:
-/// [header, info, usage, sep, quick start, routines, sep, add time, stop, <here>].
-const EMERGENCY_AT: usize = 9;
-/// Offered from the "Add time" submenu, in minutes.
-const EXTEND_CHOICES: [u64; 4] = [5, 15, 30, 60];
-/// Start durations every mode submenu offers, on top of the configured
-/// default duration.
-const START_CHOICES: [u64; 4] = [15 * 60, 30 * 60, 60 * 60, 2 * 60 * 60];
+const FALLBACK_DURATION: Duration = Duration::from_secs(25 * 60);
 
 #[derive(Debug)]
 enum UserEvent {
     State(Box<Snapshot>),
-    MenuClick(String),
+    Tray(TrayIconEvent),
+    Popover(Action),
+    Rejected(String),
+    Apps(Vec<AppView>),
+    History(serde_json::Value),
+    UpdateChecked {
+        result: std::result::Result<crate::update::UpdateStatus, String>,
+        asked: bool,
+    },
+    UpdateInstalled(std::result::Result<(), String>),
+    ServiceUpdated(std::result::Result<(), String>),
+    Routine(Box<RoutineDraft>),
+    /// A routine was saved or deleted; the editor can close.
+    Saved,
 }
 
 #[derive(Debug)]
@@ -102,7 +112,7 @@ struct Snapshot {
     daemon_ok: bool,
     session: Option<Session>,
     hard: Option<HardModeInfo>,
-    /// `None` = not refreshed this tick (keep the current menu).
+    /// `None` = not refreshed this tick (keep the current list).
     modes: Option<Vec<ModeSummary>>,
     next_scheduled: Option<(Option<String>, Option<DateTime<Utc>>)>,
     /// The daemon's general settings; `None` when not refreshed. Kept whole
@@ -117,8 +127,14 @@ enum Cmd {
     Start { profile: String, duration: Duration, hard: bool },
     Extend { by: Duration },
     SetDefault { profile: String },
+    SetDuration { duration: Duration },
+    SetLocale { locale: String },
+    LoadApps,
+    LoadRoutine { name: String },
+    SaveRoutine { original: Option<String>, draft: Box<RoutineDraft> },
+    DeleteRoutine { name: String },
+    History { key: String, since: DateTime<Utc>, until: DateTime<Utc> },
     Stop,
-    StartDaemon,
     Refresh,
 }
 
@@ -133,30 +149,92 @@ pub fn run() -> Result<()> {
     let worker_proxy = event_loop.create_proxy();
     std::thread::spawn(move || worker(cmd_rx, worker_proxy));
 
-    let click_proxy = event_loop.create_proxy();
-    MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
-        let _ = click_proxy.send_event(UserEvent::MenuClick(event.id().0.clone()));
+    let tray_proxy = event_loop.create_proxy();
+    TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
+        let _ = tray_proxy.send_event(UserEvent::Tray(event));
     }));
+    let popover_proxy = event_loop.create_proxy();
 
-    let mut ui = Ui::new()?;
+    let mut ui = Ui::new(cmd_tx);
+    ui.proxy = Some(event_loop.create_proxy());
+    let update_proxy = event_loop.create_proxy();
+    updates::spawn_periodic(move |result| {
+        let _ = update_proxy.send_event(UserEvent::UpdateChecked { result, asked: false });
+    });
 
-    event_loop.run(move |event, _, control_flow| {
+    event_loop.run(move |event, target, control_flow| {
         *control_flow = ControlFlow::Wait;
-        match event {
+        let quit = match event {
             Event::NewEvents(StartCause::Init) => {
-                if let Err(e) = ui.build_tray(&cmd_tx) {
+                if let Err(e) = ui.build_tray() {
                     tracing::error!(error = %e, "failed to create tray icon");
                     std::process::exit(1);
                 }
-            }
-            Event::UserEvent(UserEvent::State(snap)) => ui.apply(*snap),
-            Event::UserEvent(UserEvent::MenuClick(id)) => {
-                let quit = ui.handle_click(&id, &cmd_tx);
-                if quit {
-                    *control_flow = ControlFlow::Exit;
+                match Popover::new(target, popover_proxy.clone(), UserEvent::Popover) {
+                    Ok(p) => ui.popover = Some(p),
+                    Err(e) => tracing::error!(error = %e, "failed to create the popover"),
                 }
+                false
             }
-            _ => {}
+            Event::WindowEvent { window_id, event: WindowEvent::Focused(false), .. } => {
+                ui.on_blur(window_id);
+                false
+            }
+            Event::UserEvent(UserEvent::State(snap)) => {
+                ui.apply(*snap);
+                false
+            }
+            Event::UserEvent(UserEvent::Tray(event)) => {
+                ui.on_tray(event);
+                false
+            }
+            Event::UserEvent(UserEvent::Popover(action)) => ui.on_action(action),
+            Event::UserEvent(UserEvent::Rejected(message)) => {
+                ui.on_rejected(message);
+                false
+            }
+            Event::UserEvent(UserEvent::History(payload)) => {
+                ui.push("history", &payload);
+                false
+            }
+            Event::UserEvent(UserEvent::UpdateChecked { result, asked }) => {
+                ui.update.apply_check(result, asked);
+                ui.push_view();
+                false
+            }
+            Event::UserEvent(UserEvent::UpdateInstalled(result)) => {
+                ui.update.installing = false;
+                match result {
+                    Ok(()) => ui.update.restart_needed = true,
+                    Err(e) => ui.update.error = Some(e),
+                }
+                ui.push_view();
+                false
+            }
+            Event::UserEvent(UserEvent::ServiceUpdated(result)) => {
+                if let Err(e) = result {
+                    ui.on_rejected(e);
+                }
+                ui.push("serviceUpdated", &());
+                ui.send(Cmd::Refresh);
+                false
+            }
+            Event::UserEvent(UserEvent::Apps(apps)) => {
+                ui.push("apps", &apps);
+                false
+            }
+            Event::UserEvent(UserEvent::Routine(draft)) => {
+                ui.push("routine", &draft);
+                false
+            }
+            Event::UserEvent(UserEvent::Saved) => {
+                ui.push("saved", &());
+                false
+            }
+            _ => false,
+        };
+        if quit {
+            *control_flow = ControlFlow::Exit;
         }
     });
 }
@@ -172,27 +250,25 @@ struct LastSession {
 }
 
 struct Ui {
+    cmd_tx: mpsc::Sender<Cmd>,
+    /// For work the UI starts on its own threads (update checks, installs).
+    proxy: Option<EventLoopProxy<UserEvent>>,
+    update: updates::UpdateView,
     tray: Option<TrayIcon>,
-    menu: Menu,
-    header: MenuItem,
-    info: MenuItem,
-    usage: MenuItem,
-    quick_start: MenuItem,
-    routines: Submenu,
-    add_time: Submenu,
-    stop: MenuItem,
-    emergency_exit: MenuItem,
-    /// Whether [`Ui::emergency_exit`] is in the menu right now. It only
-    /// belongs there during a no-exit session; any other time it is noise.
-    emergency_shown: bool,
-    start_daemon: MenuItem,
-    login: CheckMenuItem,
-    mode_menus: Vec<Submenu>,
-    mode_key: String,
-    /// The routine behind the one-click start, when there is one.
-    default_profile: Option<String>,
-    default_duration: Duration,
+    popover: Option<Popover>,
+    /// False until the first snapshot arrives, so the popover can say
+    /// "connecting" rather than "the service is off".
+    connected: bool,
+    daemon_ok: bool,
+    session: Option<Session>,
+    hard: Option<HardModeInfo>,
+    modes: Vec<ModeSummary>,
+    next_scheduled: Option<(Option<String>, Option<DateTime<Utc>>)>,
     general: Option<crate::config::General>,
+    used_24h: Option<Duration>,
+    /// The last refusal, shown inside the popover while it is open.
+    error: Option<String>,
+    error_id: u64,
     mark: Mark,
     last_session: Option<LastSession>,
     /// False until the first snapshot has been seen; see [`Ui::announce`].
@@ -203,105 +279,33 @@ struct Ui {
 }
 
 impl Ui {
-    fn new() -> Result<Self> {
-        let menu = Menu::new();
-        let header =
-            MenuItem::with_id("header", crate::i18n::t!("menubar.connecting"), false, None);
-        let info = MenuItem::with_id("info", "—", false, None);
-        let usage =
-            MenuItem::with_id("usage", crate::i18n::t!("menubar.usage_unknown"), false, None);
-        let quick_start = MenuItem::with_id(
-            "quick_start",
-            crate::i18n::t!("menubar.start_quick_none"),
-            false,
-            None,
-        );
-        let routines = Submenu::with_id("routines", crate::i18n::t!("menubar.routines"), false);
-        let add_time = Submenu::with_id("add_time", crate::i18n::t!("menubar.add_time"), false);
-        for mins in EXTEND_CHOICES {
-            let d = fmt_duration(Duration::from_secs(mins * 60));
-            let item = MenuItem::with_id(
-                format!("extend:{}", mins * 60),
-                crate::i18n::t!("menubar.add_minutes", duration = d),
-                true,
-                None,
-            );
-            add_time.append(&item).map_err(|e| Error::Other(e.to_string()))?;
-        }
-        let stop = MenuItem::with_id("stop", crate::i18n::t!("menubar.stop"), false, None);
-        let emergency_exit = MenuItem::with_id(
-            "emergency_exit",
-            crate::i18n::t!("menubar.emergency_exit"),
-            true,
-            None,
-        );
-        let start_daemon =
-            MenuItem::with_id("start_daemon", crate::i18n::t!("menubar.start_daemon"), false, None);
-        let open_tui =
-            MenuItem::with_id("open_tui", crate::i18n::t!("menubar.open_tui"), true, None);
-        let login = CheckMenuItem::with_id(
-            "login",
-            crate::i18n::t!("menubar.launch_at_login"),
-            true,
-            agent::installed(),
-            None,
-        );
-        let quit = MenuItem::with_id("quit", crate::i18n::t!("menubar.quit"), true, None);
-
-        let sep_top = PredefinedMenuItem::separator();
-        let sep_modes = PredefinedMenuItem::separator();
-        let sep_bottom = PredefinedMenuItem::separator();
-        let items: [&dyn IsMenuItem; 14] = [
-            &header,
-            &info,
-            &usage,
-            &sep_top,
-            &quick_start,
-            // Filled with one submenu per routine once the first full
-            // snapshot arrives.
-            &routines,
-            &sep_modes,
-            &add_time,
-            &stop,
-            &start_daemon,
-            &sep_bottom,
-            &open_tui,
-            &login,
-            &quit,
-        ];
-        for item in items {
-            menu.append(item).map_err(|e| Error::Other(e.to_string()))?;
-        }
-
-        Ok(Self {
+    fn new(cmd_tx: mpsc::Sender<Cmd>) -> Self {
+        Self {
+            cmd_tx,
+            proxy: None,
+            update: updates::UpdateView::new(),
             tray: None,
-            menu,
-            header,
-            info,
-            usage,
-            quick_start,
-            routines,
-            add_time,
-            stop,
-            emergency_exit,
-            emergency_shown: false,
-            start_daemon,
-            login,
-            mode_menus: Vec::new(),
-            mode_key: String::new(),
-            default_profile: None,
-            default_duration: Duration::from_secs(25 * 60),
+            popover: None,
+            connected: false,
+            daemon_ok: false,
+            session: None,
+            hard: None,
+            modes: Vec::new(),
+            next_scheduled: None,
             general: None,
+            used_24h: None,
+            error: None,
+            error_id: 0,
             mark: Mark::Idle,
             last_session: None,
             primed: false,
             notifier: None,
-        })
+        }
     }
 
-    fn build_tray(&mut self, cmd_tx: &mpsc::Sender<Cmd>) -> Result<()> {
+    fn build_tray(&mut self) -> Result<()> {
         if let Some(mtm) = objc2::MainThreadMarker::new() {
-            let tx = cmd_tx.clone();
+            let tx = self.cmd_tx.clone();
             self.notifier = Some(Notifier::new(mtm, move |action| {
                 let cmd = match action {
                     notify::Action::Extend(by) => Cmd::Extend { by },
@@ -311,8 +315,10 @@ impl Ui {
             }));
         }
 
+        // No NSMenu on the status item: from macOS 27 the system opens an
+        // attached menu on any click itself, before the app sees the click.
+        // Everything the old menu held lives in the popover now.
         let tray = TrayIconBuilder::new()
-            .with_menu(Box::new(self.menu.clone()))
             .with_icon(icon::render(Mark::Idle))
             .with_icon_as_template(true)
             .with_tooltip("monk")
@@ -322,16 +328,203 @@ impl Ui {
         Ok(())
     }
 
+    fn send(&self, cmd: Cmd) {
+        let _ = self.cmd_tx.send(cmd);
+    }
+
     fn apply(&mut self, snap: Snapshot) {
+        self.connected = true;
         if let Some(general) = &snap.general {
-            self.default_duration = general.default_duration;
             self.general = Some(general.clone());
         }
         if let Some(modes) = &snap.modes {
-            self.rebuild_modes(modes);
+            self.modes = modes.clone();
+        }
+        if snap.next_scheduled.is_some() {
+            self.next_scheduled = snap.next_scheduled.clone();
+        }
+        if snap.used_24h.is_some() {
+            self.used_24h = snap.used_24h;
         }
         self.announce(&snap);
-        self.render(&snap);
+        self.daemon_ok = snap.daemon_ok;
+        self.session = snap.session;
+        self.hard = snap.hard;
+        self.render_tray();
+        self.push_view();
+    }
+
+    fn on_tray(&mut self, event: TrayIconEvent) {
+        if let TrayIconEvent::Click {
+            button: MouseButton::Left | MouseButton::Right,
+            button_state: MouseButtonState::Down,
+            rect,
+            ..
+        } = event
+        {
+            if let Some(p) = &mut self.popover {
+                p.toggle(rect);
+                if p.is_visible() {
+                    self.send(Cmd::Refresh);
+                }
+            }
+        }
+    }
+
+    fn on_blur(&mut self, window: tao::window::WindowId) {
+        if let Some(p) = &mut self.popover {
+            if p.id() == window {
+                p.hide();
+            }
+        }
+    }
+
+    /// Returns `true` when the app should quit.
+    fn on_action(&mut self, action: Action) -> bool {
+        match action {
+            Action::Ready => {
+                let strings = popover_strings();
+                let brands = brand_catalog();
+                if let Some(p) = &mut self.popover {
+                    p.on_ready(&strings, &brands);
+                }
+                self.push_view();
+            }
+            Action::SetLocale { locale } => {
+                crate::i18n::set(&locale);
+                let strings = popover_strings();
+                if let Some(p) = &mut self.popover {
+                    p.set_strings(&strings);
+                }
+                self.send(Cmd::SetLocale { locale: crate::i18n::current() });
+            }
+            Action::LoadApps => self.send(Cmd::LoadApps),
+            Action::LoadHistory { key, since_ms, until_ms } => {
+                match (
+                    DateTime::from_timestamp_millis(since_ms),
+                    DateTime::from_timestamp_millis(until_ms),
+                ) {
+                    (Some(since), Some(until)) => self.send(Cmd::History { key, since, until }),
+                    _ => tracing::warn!(since_ms, until_ms, "popover: bad history window"),
+                }
+            }
+            Action::Copy { text } => copy_to_clipboard(&text),
+            Action::CheckUpdate => {
+                if !self.update.checking {
+                    self.update.checking = true;
+                    self.update.error = None;
+                    self.update.up_to_date = false;
+                    self.push_view();
+                    if let Some(proxy) = self.proxy.clone() {
+                        updates::check_now(move |result| {
+                            let _ =
+                                proxy.send_event(UserEvent::UpdateChecked { result, asked: true });
+                        });
+                    }
+                }
+            }
+            Action::InstallUpdate => {
+                if !self.update.installing && self.update.newer {
+                    self.update.installing = true;
+                    self.update.error = None;
+                    self.push_view();
+                    if let Some(proxy) = self.proxy.clone() {
+                        updates::install(move |result| {
+                            let _ = proxy.send_event(UserEvent::UpdateInstalled(result));
+                        });
+                    }
+                }
+            }
+            Action::OpenReleaseNotes => {
+                let url = self.update.notes_url.clone().unwrap_or_else(updates::releases_url);
+                updates::open_url(&url);
+            }
+            Action::RelaunchApp => {
+                updates::relaunch();
+                return true;
+            }
+            Action::UpdateService => {
+                if let Some(proxy) = self.proxy.clone() {
+                    std::thread::spawn(move || {
+                        let result = crate::platform::elevate_install_service()
+                            .map(|_| ())
+                            .map_err(|e| e.to_string());
+                        let _ = proxy.send_event(UserEvent::ServiceUpdated(result));
+                    });
+                }
+            }
+            Action::LoadRoutine { name } => self.send(Cmd::LoadRoutine { name }),
+            Action::SaveRoutine { original, draft } => {
+                self.send(Cmd::SaveRoutine { original, draft: Box::new(draft) })
+            }
+            Action::DeleteRoutine { name } => self.send(Cmd::DeleteRoutine { name }),
+            Action::Resize { height } => {
+                if let Some(p) = &mut self.popover {
+                    p.resize(height);
+                }
+            }
+            Action::Close => self.hide_popover(),
+            Action::Start { profile, secs, hard } => {
+                self.send(Cmd::Start { profile, duration: Duration::from_secs(secs), hard })
+            }
+            Action::Extend { secs } => self.send(Cmd::Extend { by: Duration::from_secs(secs) }),
+            Action::Stop => self.send(Cmd::Stop),
+            Action::EmergencyExit => {
+                self.hide_popover();
+                open_tui(Some("panic"));
+            }
+            // A user-level `monk daemon start` cannot touch /etc/hosts or the
+            // root-owned socket; on macOS the fix is the elevated install,
+            // which is idempotent and (re)loads the job.
+            Action::StartDaemon => {
+                self.on_action(Action::UpdateService);
+            }
+            Action::OpenTui => {
+                self.hide_popover();
+                open_tui(None);
+            }
+            Action::SetDefault { profile } => self.send(Cmd::SetDefault { profile }),
+            Action::SetDuration { secs } => {
+                self.send(Cmd::SetDuration { duration: Duration::from_secs(secs) })
+            }
+            Action::ToggleLogin => {
+                self.toggle_login();
+                self.push_view();
+            }
+            Action::Quit => return true,
+        }
+        false
+    }
+
+    fn on_rejected(&mut self, message: String) {
+        if self.popover.as_ref().is_some_and(Popover::is_visible) {
+            self.error = Some(message);
+            self.error_id += 1;
+            self.push_view();
+            self.error = None;
+        } else {
+            notify::scripted(&crate::i18n::t!("menubar.action_failed"), &message);
+        }
+    }
+
+    fn push(&self, method: &str, value: &impl serde::Serialize) {
+        if let Some(p) = &self.popover {
+            p.push(method, value);
+        }
+    }
+
+    fn hide_popover(&mut self) {
+        if let Some(p) = &mut self.popover {
+            p.hide();
+        }
+    }
+
+    fn toggle_login(&mut self) {
+        let result =
+            if agent::installed() { agent::uninstall() } else { agent::install().map(|_| ()) };
+        if let Err(e) = result {
+            tracing::error!(error = %e, "toggling login item failed");
+        }
     }
 
     /// The daemon has no notifier of its own, so the menu bar app is where a
@@ -408,68 +601,12 @@ impl Ui {
         }
     }
 
-    fn render(&mut self, snap: &Snapshot) {
-        let hard_active = snap.hard.is_some();
-        let session_active = snap.session.is_some();
-        let panic_pending = snap.hard.as_ref().is_some_and(|h| h.panic_releases_at.is_some());
-
-        // Header + tray title. The title is always written, empty string
-        // included: on macOS `set_title(None)` is a no-op, so skipping it
-        // would leave the last countdown frozen next to the icon.
-        let mut title = String::new();
-        if !snap.daemon_ok {
-            self.header.set_text(crate::i18n::t!("menubar.daemon_offline"));
-        } else if let Some(s) = &snap.session {
-            let remaining = fmt_remaining(s.remaining());
-            let p = s.profile.clone();
-            let r = remaining.clone();
-            self.header.set_text(crate::i18n::t!("menubar.active", profile = p, remaining = r));
-            title = remaining;
-        } else {
-            self.header.set_text(crate::i18n::t!("menubar.idle"));
-        }
-
-        // Info line: panic countdown > hard-mode hint > end of the running
-        // session > next schedule.
-        if let Some(h) = &snap.hard {
-            if let Some(release) = h.panic_releases_at {
-                let at = release.with_timezone(&Local).format("%H:%M").to_string();
-                self.info.set_text(crate::i18n::t!("menubar.panic_pending", time = at));
-            } else if let Some(s) = &snap.session {
-                let at = s.ends_at().with_timezone(&Local).format("%H:%M").to_string();
-                self.info.set_text(crate::i18n::t!("menubar.hard_hint", time = at));
-            }
-        } else if let Some(s) = &snap.session {
-            let at = s.ends_at().with_timezone(&Local).format("%H:%M").to_string();
-            self.info.set_text(crate::i18n::t!("menubar.until", time = at));
-        } else if let Some((Some(profile), Some(at))) = &snap.next_scheduled {
-            let at = at.with_timezone(&Local).format("%a %H:%M").to_string();
-            let p = profile.clone();
-            self.info.set_text(crate::i18n::t!("menubar.next_scheduled", profile = p, time = at));
-        } else if !snap.daemon_ok {
-            self.info.set_text(crate::i18n::t!("menubar.offline_hint"));
-        } else {
-            self.info.set_text(crate::i18n::t!("menubar.no_schedule"));
-        }
-
-        if let Some(used) = snap.used_24h {
-            if used.is_zero() {
-                self.usage.set_text(crate::i18n::t!("menubar.usage_none"));
-            } else {
-                let d = fmt_duration(used);
-                self.usage.set_text(crate::i18n::t!("menubar.usage_24h", duration = d));
-            }
-        }
-
-        let can_start = snap.daemon_ok && !session_active;
-        self.quick_start.set_enabled(can_start && self.default_profile.is_some());
-        self.routines.set_enabled(can_start && !self.mode_menus.is_empty());
-        self.add_time.set_enabled(snap.daemon_ok && session_active && !panic_pending);
-        self.stop.set_enabled(snap.daemon_ok && session_active && !hard_active);
-        self.start_daemon.set_enabled(!snap.daemon_ok);
-        self.show_emergency_exit(snap.daemon_ok && hard_active && !panic_pending);
-
-        let mark = match (session_active, hard_active) {
+    /// The countdown beside the icon, and the icon's state mark. The title is
+    /// always written, empty string included: on macOS `set_title(None)` is a
+    /// no-op, so skipping it would leave the last countdown frozen there.
+    fn render_tray(&mut self) {
+        let title = self.session.as_ref().map(|s| fmt_remaining(s.remaining())).unwrap_or_default();
+        let mark = match (self.session.is_some(), self.hard.is_some()) {
             (true, true) => Mark::Hard,
             (true, false) => Mark::Active,
             _ => Mark::Idle,
@@ -486,177 +623,125 @@ impl Ui {
         }
     }
 
-    /// Inserted and removed rather than greyed out: a disabled "Emergency
-    /// exit" sitting in every idle menu would only raise the question of
-    /// what it is for.
-    fn show_emergency_exit(&mut self, show: bool) {
-        if show == self.emergency_shown {
-            return;
-        }
-        let done = if show {
-            self.menu.insert(&self.emergency_exit, EMERGENCY_AT)
-        } else {
-            self.menu.remove(&self.emergency_exit)
-        };
-        if done.is_ok() {
-            self.emergency_shown = show;
+    fn push_view(&mut self) {
+        let view = self.view();
+        if let Some(p) = &mut self.popover {
+            p.render(&view);
         }
     }
 
-    fn rebuild_modes(&mut self, modes: &[ModeSummary]) {
-        let mut key = modes
+    fn view(&self) -> View {
+        let color_of =
+            |name: &str| self.modes.iter().find(|m| m.name == name).and_then(|m| m.color.clone());
+        let now = Utc::now();
+        let session = self.session.as_ref().map(|s| {
+            let left = chrono::Duration::from_std(s.remaining()).unwrap_or_default();
+            SessionView {
+                profile: s.profile.clone(),
+                color: color_of(&s.profile),
+                started_ms: s.started_at.timestamp_millis(),
+                ends_ms: (now + left).timestamp_millis(),
+                duration_secs: s.duration.as_secs(),
+                hard: s.hard_mode || self.hard.is_some(),
+                paused: s.state == SessionState::Paused,
+                panic_releases_ms: self
+                    .hard
+                    .as_ref()
+                    .and_then(|h| h.panic_releases_at)
+                    .map(|t| t.timestamp_millis()),
+            }
+        });
+        let routines = self
+            .modes
             .iter()
-            .map(|m| {
-                format!(
-                    "{}|{}|{}|{}|{}|{}",
-                    m.name,
-                    m.blocked_sites,
-                    m.blocked_apps,
-                    m.blocked_groups,
-                    m.has_schedule,
-                    m.is_default
-                )
+            .map(|m| RoutineView {
+                name: m.name.clone(),
+                color: m.color.clone(),
+                sites: m.blocked_sites + m.blocked_groups,
+                apps: m.blocked_apps,
+                is_default: m.is_default,
+                scheduled: m.has_schedule,
+                cooldown_secs: m.stats.cooldown_remaining.map(|d| d.as_secs()).filter(|s| *s > 0),
             })
-            .collect::<Vec<_>>()
-            .join(";");
-        key.push_str(&format!("#{}", self.default_duration.as_secs()));
-        if key == self.mode_key {
-            return;
-        }
-        for old in self.mode_menus.drain(..) {
-            let _ = self.routines.remove(&old);
-        }
-        for mode in modes {
-            let sub = self.mode_submenu(mode);
-            if self.routines.append(&sub).is_ok() {
-                self.mode_menus.push(sub);
+            .collect();
+        let next = match &self.next_scheduled {
+            Some((Some(profile), Some(at))) => {
+                Some(NextView { profile: profile.clone(), at_ms: at.timestamp_millis() })
             }
-        }
-        self.default_profile = quick_start_profile(modes);
-        match &self.default_profile {
-            Some(name) => {
-                let p = name.clone();
-                let d = fmt_duration(self.default_duration);
-                let label = crate::i18n::t!("menubar.start_quick", profile = p, duration = d);
-                self.quick_start.set_text(label);
-            }
-            None => self.quick_start.set_text(crate::i18n::t!("menubar.start_quick_none")),
-        }
-        self.mode_key = key;
-    }
-
-    fn mode_submenu(&self, mode: &ModeSummary) -> Submenu {
-        let mut label = mode.name.clone();
-        if mode.is_default {
-            label.push_str(" ★");
-        }
-        if mode.has_schedule {
-            label.push_str(" ⏰");
-        }
-        let sub = Submenu::new(&label, true);
-        let sites = mode.blocked_sites + mode.blocked_groups;
-        let apps = mode.blocked_apps;
-        let counts = crate::i18n::t!("menubar.mode_counts", sites = sites, apps = apps);
-        let _ = sub.append(&MenuItem::new(counts, false, None));
-        let _ = sub.append(&PredefinedMenuItem::separator());
-
-        let def = self.default_duration;
-        let start_id = |secs: u64, hard: bool| {
-            format!("start:{}:{}:{}", mode.name, secs, if hard { 1 } else { 0 })
+            _ => None,
         };
-        let _ = sub.append(&MenuItem::with_id(
-            start_id(def.as_secs(), false),
-            crate::i18n::t!("menubar.start_default", duration = fmt_duration(def)),
-            true,
-            None,
-        ));
-        for secs in START_CHOICES {
-            if secs == def.as_secs() {
-                continue;
-            }
-            let d = fmt_duration(Duration::from_secs(secs));
-            let _ = sub.append(&MenuItem::with_id(
-                start_id(secs, false),
-                crate::i18n::t!("menubar.start_for", duration = d),
-                true,
-                None,
-            ));
+        View {
+            connected: self.connected,
+            daemon_ok: self.daemon_ok,
+            session,
+            routines,
+            default_profile: quick_start_profile(&self.modes),
+            default_duration_secs: self
+                .general
+                .as_ref()
+                .map_or(FALLBACK_DURATION, |g| g.default_duration)
+                .as_secs(),
+            panic_delay_secs: self.general.as_ref().map_or(0, |g| g.panic_delay.as_secs()),
+            next,
+            used_24h_secs: self.used_24h.map(|d| d.as_secs()),
+            login: agent::installed(),
+            error: self.error.clone(),
+            error_id: self.error_id,
+            locale: crate::i18n::current(),
+            update: self.update.clone(),
         }
-        let _ = sub.append(&PredefinedMenuItem::separator());
-        let _ = sub.append(&MenuItem::with_id(
-            start_id(def.as_secs(), true),
-            crate::i18n::t!("menubar.start_hard", duration = fmt_duration(def)),
-            true,
-            None,
-        ));
-        let _ = sub.append(&PredefinedMenuItem::separator());
-        // Disabled on the mode that already holds the star, so the item
-        // doubles as a read-out of which mode is the default.
-        let _ = sub.append(&MenuItem::with_id(
-            format!("default:{}", mode.name),
-            crate::i18n::t!("menubar.make_default"),
-            !mode.is_default,
-            None,
-        ));
-        sub
     }
+}
 
-    /// Returns `true` when the app should quit.
-    fn handle_click(&mut self, id: &str, cmd_tx: &mpsc::Sender<Cmd>) -> bool {
-        match id {
-            "quit" => return true,
-            "stop" => {
-                let _ = cmd_tx.send(Cmd::Stop);
+/// Puts `text` on the general pasteboard through `pbcopy`, which needs no
+/// AppKit glue and no unsafe.
+fn copy_to_clipboard(text: &str) {
+    use std::io::Write;
+    let child = std::process::Command::new("/usr/bin/pbcopy")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    match child {
+        Ok(mut child) => {
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(text.as_bytes());
             }
-            "start_daemon" => {
-                let _ = cmd_tx.send(Cmd::StartDaemon);
-            }
-            "open_tui" => open_tui(None),
-            "emergency_exit" => open_tui(Some("panic")),
-            "quick_start" => {
-                if let Some(profile) = self.default_profile.clone() {
-                    let duration = self.default_duration;
-                    let _ = cmd_tx.send(Cmd::Start { profile, duration, hard: false });
-                }
-            }
-            "login" => {
-                let result = if agent::installed() {
-                    agent::uninstall()
-                } else {
-                    agent::install().map(|_| ())
-                };
-                if let Err(e) = result {
-                    tracing::error!(error = %e, "toggling login item failed");
-                }
-                self.login.set_checked(agent::installed());
-            }
-            other => {
-                if let Some(profile) = other.strip_prefix("default:") {
-                    let _ = cmd_tx.send(Cmd::SetDefault { profile: profile.to_string() });
-                } else if let Some(secs) =
-                    other.strip_prefix("extend:").and_then(|s| s.parse::<u64>().ok())
-                {
-                    let _ = cmd_tx.send(Cmd::Extend { by: Duration::from_secs(secs) });
-                } else if let Some(rest) = other.strip_prefix("start:") {
-                    // Mode names may contain ':'; the two trailing segments
-                    // are always duration and the hard flag.
-                    let mut parts = rest.rsplitn(3, ':');
-                    let hard = parts.next().map(|p| p == "1").unwrap_or(false);
-                    let secs = parts.next().and_then(|p| p.parse::<u64>().ok());
-                    let profile = parts.next().map(str::to_string);
-                    if let (Some(secs), Some(profile)) = (secs, profile) {
-                        let _ = cmd_tx.send(Cmd::Start {
-                            profile,
-                            duration: Duration::from_secs(secs),
-                            hard,
-                        });
-                    }
-                }
-            }
+            let _ = child.wait();
         }
-        let _ = cmd_tx.send(Cmd::Refresh);
-        false
+        Err(e) => tracing::warn!(error = %e, "could not copy to the clipboard"),
     }
+}
+
+/// Every brand monk knows, for the editor's picker.
+fn brand_catalog() -> Vec<BrandView> {
+    match crate::brands::all_brands() {
+        Ok(brands) => brands
+            .into_iter()
+            .map(|b| BrandView {
+                id: b.qualified(),
+                name: b.name,
+                icon: b.icon,
+                category: b.category,
+                aliases: b.aliases,
+            })
+            .collect(),
+        Err(e) => {
+            tracing::warn!(error = %e, "popover: brand catalog");
+            Vec::new()
+        }
+    }
+}
+
+/// The popover's words, in the current locale, plus the locale itself so the
+/// page formats clock times the way the rest of monk does.
+fn popover_strings() -> serde_json::Value {
+    let mut map: serde_json::Map<String, serde_json::Value> = crate::i18n::section("popover.")
+        .into_iter()
+        .map(|(k, v)| (k, serde_json::Value::String(v)))
+        .collect();
+    map.insert("__locale".into(), serde_json::Value::String(crate::i18n::current()));
+    serde_json::Value::Object(map)
 }
 
 /// Which buttons a session notification should carry. Hard mode refuses
@@ -710,31 +795,204 @@ fn quick_start_profile(modes: &[ModeSummary]) -> Option<String> {
         .map(|m| m.name.clone())
 }
 
-/// Moving the star means replacing the whole `general` section, so the
-/// current one is read back first and only `default_profile` is touched.
-fn set_default_request(rt: &tokio::runtime::Runtime, profile: String) -> Option<Request> {
+/// `UpdateGeneral` replaces the whole `general` section, so the current one
+/// is read back first and only the field being changed is touched.
+fn edit_general(
+    rt: &tokio::runtime::Runtime,
+    proxy: &EventLoopProxy<UserEvent>,
+    edit: impl FnOnce(&mut crate::config::General),
+) -> Option<Request> {
     match rt.block_on(ipc::send(&Request::GetGeneral)) {
         Ok(Response::General(mut general)) => {
-            general.default_profile = profile;
+            edit(&mut general);
             Some(Request::UpdateGeneral { general })
         }
         Ok(Response::Error { message }) => {
-            report_rejection(&message);
+            reject(proxy, message);
             None
         }
         Ok(_) => None,
         Err(e) => {
-            report_rejection(&e.to_string());
+            reject(proxy, e.to_string());
             None
         }
     }
 }
 
-/// A rejected click has nowhere to show itself in a menu, so the daemon's
-/// reason goes to Notification Center instead of only to the log.
-fn report_rejection(message: &str) {
+/// Sends a request whose only good answer is `Ok`, turning anything else
+/// into the message the user should read.
+fn send_ok(rt: &tokio::runtime::Runtime, req: &Request) -> std::result::Result<(), String> {
+    match rt.block_on(ipc::send(req)) {
+        Ok(Response::Ok) => Ok(()),
+        Ok(Response::Error { message }) => Err(ipc::explain_rejection(message).to_string()),
+        Ok(Response::HardModeActive(info)) => {
+            let left = fmt_duration(info.remaining);
+            Err(crate::i18n::t!("menubar.hard_denied", remaining = left).into())
+        }
+        Ok(_) => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn fetch_profile(
+    rt: &tokio::runtime::Runtime,
+    name: &str,
+) -> std::result::Result<crate::config::Profile, String> {
+    match rt.block_on(ipc::send(&Request::ModeDetail { name: name.to_string(), days: 1 })) {
+        Ok(Response::ModeDetailData(detail)) => Ok(detail.profile),
+        Ok(Response::Error { message }) => Err(ipc::explain_rejection(message).to_string()),
+        Ok(_) => Err(crate::i18n::t!("menubar.action_failed").into()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn load_routine(
+    rt: &tokio::runtime::Runtime,
+    name: &str,
+) -> std::result::Result<RoutineDraft, String> {
+    let p = fetch_profile(rt, name)?;
+    Ok(RoutineDraft {
+        name: name.to_string(),
+        color: p.color,
+        brands: p.brands,
+        sites: p.sites,
+        apps: p.apps,
+        schedule: p.schedule.map(|s| ScheduleDraft {
+            enabled: s.enabled,
+            days: s.days,
+            start: s.start,
+            end: s.end,
+        }),
+        other_groups: p.site_groups.len(),
+    })
+}
+
+/// Writes the editor's fields over the stored profile, so what the editor
+/// does not show survives. A new name is saved first and the old one
+/// removed after, so a failure in between leaves a copy rather than nothing.
+fn save_routine(
+    rt: &tokio::runtime::Runtime,
+    original: Option<String>,
+    draft: RoutineDraft,
+) -> std::result::Result<(), String> {
+    let name = draft.name.trim().to_string();
+    let renamed = original.as_deref() != Some(name.as_str());
+    if renamed && !name.is_empty() && fetch_profile(rt, &name).is_ok() {
+        return Err(crate::i18n::t!("popover.err_taken", name = name).into());
+    }
+    let stored = match &original {
+        Some(old) => fetch_profile(rt, old)?,
+        None => crate::config::Profile::default(),
+    };
+    let (name, profile) = apply_draft(stored, draft)?;
+    send_ok(rt, &Request::SaveMode { name: name.clone(), profile: Box::new(profile) })?;
+    if let Some(old) = original.filter(|old| *old != name) {
+        let was_default = matches!(
+            rt.block_on(ipc::send(&Request::GetGeneral)),
+            Ok(Response::General(ref g)) if g.default_profile == old
+        );
+        send_ok(rt, &Request::DeleteMode { name: old })?;
+        if was_default {
+            if let Ok(Response::General(mut g)) = rt.block_on(ipc::send(&Request::GetGeneral)) {
+                g.default_profile = name.clone();
+                send_ok(rt, &Request::UpdateGeneral { general: g })?;
+            }
+        }
+    }
+    // The first routine someone makes becomes the one quick start uses.
+    if let Ok(Response::General(mut g)) = rt.block_on(ipc::send(&Request::GetGeneral)) {
+        if g.default_profile.is_empty() || fetch_profile(rt, &g.default_profile).is_err() {
+            g.default_profile = name;
+            send_ok(rt, &Request::UpdateGeneral { general: g })?;
+        }
+    }
+    Ok(())
+}
+
+/// Lays the editor's fields over `profile`. Sites are cleaned up and
+/// de-duplicated; a schedule switched off with no days is simply dropped.
+fn apply_draft(
+    mut profile: crate::config::Profile,
+    draft: RoutineDraft,
+) -> std::result::Result<(String, crate::config::Profile), String> {
+    let name = draft.name.trim().to_string();
+    if name.is_empty() {
+        return Err(crate::i18n::t!("popover.err_name").into());
+    }
+    let mut sites = Vec::new();
+    for raw in &draft.sites {
+        let trimmed = raw.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        let bare = ["https://", "http://"]
+            .iter()
+            .find(|p| lower.starts_with(*p))
+            .map_or(trimmed, |p| &trimmed[p.len()..]);
+        match crate::sites::sanitize_host(bare) {
+            Some(host) if !sites.contains(&host) => sites.push(host),
+            Some(_) => {}
+            None => return Err(crate::i18n::t!("popover.err_site", site = raw.clone()).into()),
+        }
+    }
+    let mut brands = Vec::new();
+    for b in draft.brands {
+        if !brands.contains(&b) {
+            brands.push(b);
+        }
+    }
+    let mut apps = Vec::new();
+    for a in draft.apps {
+        if !apps.contains(&a) {
+            apps.push(a);
+        }
+    }
+    if sites.is_empty() && brands.is_empty() && apps.is_empty() && profile.site_groups.is_empty() {
+        return Err(crate::i18n::t!("popover.err_empty").into());
+    }
+    profile.sites = sites;
+    profile.brands = brands;
+    profile.apps = apps;
+    profile.color = draft.color.filter(|c| !c.is_empty());
+    profile.schedule = match draft.schedule {
+        Some(s) if s.enabled || !s.days.is_empty() => {
+            if s.enabled && s.days.is_empty() {
+                return Err(crate::i18n::t!("popover.err_days").into());
+            }
+            let tz = profile.schedule.as_ref().map_or_else(|| "local".into(), |old| old.tz.clone());
+            let schedule = crate::config::Schedule {
+                enabled: s.enabled,
+                days: s.days,
+                start: s.start,
+                end: s.end,
+                tz,
+            };
+            if schedule.validate().is_err() {
+                return Err(crate::i18n::t!("popover.err_times").into());
+            }
+            Some(schedule)
+        }
+        _ => None,
+    };
+    Ok((name, profile))
+}
+
+/// Apps installed on this Mac, from monk's cache, scanning when it is stale.
+fn installed_apps() -> Vec<AppView> {
+    match crate::apps::load_or_scan(false) {
+        Ok(cache) => cache.apps.into_iter().map(|a| AppView { id: a.id, label: a.label }).collect(),
+        Err(e) => {
+            tracing::warn!(error = %e, "popover: installed apps");
+            Vec::new()
+        }
+    }
+}
+
+/// A refused click is shown where it was made: inside the popover while it
+/// is open, in Notification Center otherwise. Never only in the log.
+fn reject(proxy: &EventLoopProxy<UserEvent>, message: String) {
     tracing::warn!(%message, "menu bar action rejected");
-    notify::scripted(&crate::i18n::t!("menubar.action_failed"), message);
+    if proxy.send_event(UserEvent::Rejected(message.clone())).is_err() {
+        notify::scripted(&crate::i18n::t!("menubar.action_failed"), &message);
+    }
 }
 
 fn worker(rx: mpsc::Receiver<Cmd>, proxy: EventLoopProxy<UserEvent>) {
@@ -756,15 +1014,71 @@ fn worker(rx: mpsc::Receiver<Cmd>, proxy: EventLoopProxy<UserEvent>) {
                 Some(Request::Start { profile, duration, hard_mode: hard, reason: None })
             }
             Ok(Cmd::Extend { by }) => Some(Request::Extend { by }),
-            Ok(Cmd::SetDefault { profile }) => set_default_request(&rt, profile),
-            Ok(Cmd::Stop) => Some(Request::Stop { id: None }),
-            Ok(Cmd::StartDaemon) => {
-                if let Ok(exe) = std::env::current_exe() {
-                    let _ = std::process::Command::new(exe).args(["daemon", "start"]).status();
+            Ok(Cmd::SetDefault { profile }) => {
+                edit_general(&rt, &proxy, |g| g.default_profile = profile)
+            }
+            Ok(Cmd::SetDuration { duration }) => {
+                edit_general(&rt, &proxy, |g| g.default_duration = duration)
+            }
+            Ok(Cmd::SetLocale { locale }) => edit_general(&rt, &proxy, |g| g.locale = Some(locale)),
+            Ok(Cmd::History { key, since, until }) => {
+                let payload = match rt.block_on(ipc::send(&Request::History { since, until })) {
+                    Ok(Response::History { sessions }) => {
+                        serde_json::json!({ "key": key, "sessions": sessions })
+                    }
+                    // A service from before this request knows nothing of
+                    // it: it parses the request as `Unknown`, or fails to.
+                    Ok(Response::Error { message })
+                        if message.contains("unknown request kind")
+                            || message.contains("unknown variant")
+                            || message.contains("bad envelope") =>
+                    {
+                        serde_json::json!({ "key": key, "outdated": true })
+                    }
+                    Ok(Response::Error { message }) => {
+                        serde_json::json!({ "key": key, "error": ipc::explain_rejection(message).to_string() })
+                    }
+                    Ok(_) => serde_json::json!({ "key": key, "outdated": true }),
+                    Err(e) => serde_json::json!({ "key": key, "error": e.to_string() }),
+                };
+                let _ = proxy.send_event(UserEvent::History(payload));
+                None
+            }
+            Ok(Cmd::LoadApps) => {
+                let apps = installed_apps();
+                let _ = proxy.send_event(UserEvent::Apps(apps));
+                None
+            }
+            Ok(Cmd::LoadRoutine { name }) => {
+                match load_routine(&rt, &name) {
+                    Ok(draft) => {
+                        let _ = proxy.send_event(UserEvent::Routine(Box::new(draft)));
+                    }
+                    Err(message) => reject(&proxy, message),
+                }
+                None
+            }
+            Ok(Cmd::SaveRoutine { original, draft }) => {
+                match save_routine(&rt, original, *draft) {
+                    Ok(()) => {
+                        let _ = proxy.send_event(UserEvent::Saved);
+                    }
+                    Err(message) => reject(&proxy, message),
                 }
                 force_full = true;
                 None
             }
+            Ok(Cmd::DeleteRoutine { name }) => {
+                match send_ok(&rt, &Request::DeleteMode { name }) {
+                    Ok(()) => {
+                        let _ = proxy.send_event(UserEvent::Saved);
+                    }
+                    Err(message) => reject(&proxy, message),
+                }
+                force_full = true;
+                None
+            }
+            Ok(Cmd::Stop) => Some(Request::Stop { id: None }),
             Ok(Cmd::Refresh) => None,
             Err(mpsc::RecvTimeoutError::Timeout) => None,
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
@@ -772,13 +1086,13 @@ fn worker(rx: mpsc::Receiver<Cmd>, proxy: EventLoopProxy<UserEvent>) {
         if let Some(req) = request {
             match rt.block_on(ipc::send(&req)) {
                 Ok(Response::Error { message }) => {
-                    report_rejection(&ipc::explain_rejection(message))
+                    reject(&proxy, ipc::explain_rejection(message).to_string())
                 }
                 Ok(Response::HardModeActive(info)) => {
                     let left = fmt_duration(info.remaining);
-                    report_rejection(&crate::i18n::t!("menubar.hard_denied", remaining = left));
+                    reject(&proxy, crate::i18n::t!("menubar.hard_denied", remaining = left).into());
                 }
-                Err(e) => report_rejection(&e.to_string()),
+                Err(e) => reject(&proxy, e.to_string()),
                 Ok(_) => {}
             }
             force_full = true;
@@ -944,6 +1258,79 @@ pub(crate) fn require_user_session() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn draft(name: &str) -> RoutineDraft {
+        RoutineDraft {
+            name: name.into(),
+            color: Some("pink".into()),
+            brands: vec!["global.instagram".into(), "global.instagram".into()],
+            sites: vec!["https://www.Example.com/path".into(), "example.com".into()],
+            apps: vec!["ru.keepcoder.Telegram".into()],
+            schedule: None,
+            other_groups: 0,
+        }
+    }
+
+    #[test]
+    fn draft_keeps_what_the_editor_does_not_show() {
+        let stored = crate::config::Profile {
+            site_groups: vec!["global.social".into()],
+            allow: vec!["docs.example.com".into()],
+            limits: crate::config::Limits {
+                cooldown: Some(Duration::from_secs(600)),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let (name, p) = apply_draft(stored, draft("  Deep work ")).unwrap();
+        assert_eq!(name, "Deep work");
+        assert_eq!(p.site_groups, vec!["global.social".to_string()]);
+        assert_eq!(p.allow, vec!["docs.example.com".to_string()]);
+        assert_eq!(p.limits.cooldown, Some(Duration::from_secs(600)));
+        assert_eq!(p.brands, vec!["global.instagram".to_string()]);
+        assert_eq!(p.apps, vec!["ru.keepcoder.Telegram".to_string()]);
+        assert_eq!(p.color.as_deref(), Some("pink"));
+        assert!(p.sites.iter().all(|s| s.contains("example.com")));
+        assert_eq!(p.sites.len(), {
+            let mut v = p.sites.clone();
+            v.dedup();
+            v.len()
+        });
+    }
+
+    #[test]
+    fn draft_refuses_empty_name_and_empty_block_list() {
+        assert!(apply_draft(Default::default(), draft("   ")).is_err());
+        let empty = RoutineDraft { brands: vec![], sites: vec![], apps: vec![], ..draft("x") };
+        assert!(apply_draft(Default::default(), empty).is_err());
+    }
+
+    #[test]
+    fn draft_schedule_rules() {
+        let sched = |enabled: bool, days: Vec<crate::config::Weekday>, start: &str, end: &str| {
+            Some(ScheduleDraft { enabled, days, start: start.into(), end: end.into() })
+        };
+        let off = RoutineDraft { schedule: sched(false, vec![], "09:00", "12:00"), ..draft("x") };
+        assert!(apply_draft(Default::default(), off).unwrap().1.schedule.is_none());
+
+        let no_days =
+            RoutineDraft { schedule: sched(true, vec![], "09:00", "12:00"), ..draft("x") };
+        assert!(apply_draft(Default::default(), no_days).is_err());
+
+        let same = RoutineDraft {
+            schedule: sched(true, vec![crate::config::Weekday::Mon], "09:00", "09:00"),
+            ..draft("x")
+        };
+        assert!(apply_draft(Default::default(), same).is_err());
+
+        let ok = RoutineDraft {
+            schedule: sched(true, vec![crate::config::Weekday::Mon], "09:00", "12:00"),
+            ..draft("x")
+        };
+        let s = apply_draft(Default::default(), ok).unwrap().1.schedule.unwrap();
+        assert!(s.enabled);
+        assert_eq!(s.tz, "local");
+    }
 
     #[test]
     fn emergency_exit_opens_the_panic_screen() {

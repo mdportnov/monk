@@ -36,7 +36,7 @@ fn extract_keys(src: &str) -> BTreeSet<String> {
 }
 
 fn dynamic_prefixes() -> &'static [&'static str] {
-    &["tui.menu."]
+    &["tui.menu.", "popover."]
 }
 
 #[test]
@@ -162,4 +162,40 @@ fn placeholders_use_the_percent_form() {
             }
         }
     }
+}
+
+/// The popover's page reads its words through `t("key")`, served from the
+/// `popover.` section at runtime, so the Rust-side scan above cannot see them.
+#[test]
+fn every_popover_page_key_exists_in_all_locales() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let page = fs::read_to_string(root.join("src/menubar/popover.html")).unwrap();
+    let mut keys = BTreeSet::new();
+    let mut rest = page.as_str();
+    while let Some(i) = rest.find("t(\"") {
+        let standalone = rest[..i]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !(c.is_alphanumeric() || c == '_' || c == '.'));
+        let tail = &rest[i + 3..];
+        let Some(end) = tail.find('"') else { break };
+        if standalone {
+            keys.insert(format!("popover.{}", &tail[..end]));
+        }
+        rest = &tail[end + 1..];
+    }
+    assert!(keys.len() > 10, "no popover keys discovered — scan likely broken");
+
+    let en = parse_locale(&fs::read_to_string(root.join("locales/en.yml")).unwrap());
+    let ru = parse_locale(&fs::read_to_string(root.join("locales/ru.yml")).unwrap());
+    let missing: Vec<_> = keys
+        .iter()
+        .flat_map(|k| {
+            [("en", &en), ("ru", &ru)]
+                .into_iter()
+                .filter(|(_, set)| !set.contains(k))
+                .map(move |(lang, _)| format!("{lang}: {k}"))
+        })
+        .collect();
+    assert!(missing.is_empty(), "popover keys missing:\n  {}", missing.join("\n  "));
 }

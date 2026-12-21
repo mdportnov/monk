@@ -275,6 +275,28 @@ impl AuditLog {
         .map_err(|e| Error::Io(std::io::Error::other(e)))?
     }
 
+    /// Events stamped in `[since, until)`, oldest first. Stamps are RFC 3339
+    /// in UTC, so text order is time order and the `at` index serves it.
+    pub fn read_range(
+        &self,
+        since: DateTime<Utc>,
+        until: DateTime<Utc>,
+    ) -> Result<Vec<AuditEvent>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare(
+            "SELECT at, kind, session_id, message, extra FROM audit_events \
+             WHERE at >= ?1 AND at < ?2 ORDER BY id ASC",
+        )?;
+        let rows = stmt.query_map([since.to_rfc3339(), until.to_rfc3339()], row_to_event)?;
+        let mut out = Vec::new();
+        for r in rows {
+            if let Some(e) = r? {
+                out.push(e);
+            }
+        }
+        Ok(out)
+    }
+
     pub fn read_all(&self) -> Result<Vec<AuditEvent>> {
         self.read_all_with_limit(500)
     }
@@ -414,6 +436,120 @@ pub mod stats {
         pub date: String,
         #[serde(with = "crate::audit::stats::dur_ms")]
         pub total: Duration,
+    }
+
+    /// How a session ended, as far as the log can tell.
+    #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+    #[serde(rename_all = "snake_case")]
+    pub enum SessionOutcome {
+        /// Ran its full time.
+        Completed,
+        /// Stopped by hand before the end.
+        Stopped,
+        /// Released through the emergency exit.
+        Emergency,
+        /// Still going.
+        Running,
+        /// Started but never closed in the log (the service went away).
+        Unknown,
+    }
+
+    /// One focus session, rebuilt from its log events.
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    pub struct SessionRecord {
+        pub profile: String,
+        pub started_at: DateTime<Utc>,
+        /// Planned length, extensions included.
+        pub planned_ms: u64,
+        /// Time actually spent blocked, from the start.
+        pub focused_ms: u64,
+        pub hard: bool,
+        pub outcome: SessionOutcome,
+    }
+
+    /// Rebuilds the sessions whose focused time touches `[since, until)`.
+    /// `events` must reach back far enough to hold their starts; a close
+    /// whose start is missing is dropped rather than guessed.
+    pub fn sessions(
+        events: &[AuditEvent],
+        since: DateTime<Utc>,
+        until: DateTime<Utc>,
+        now: DateTime<Utc>,
+        active: Option<uuid::Uuid>,
+    ) -> Vec<SessionRecord> {
+        use std::collections::HashMap;
+        let ms = |e: &AuditEvent, key: &str| e.extra.get(key).and_then(|v| v.as_u64());
+        let elapsed = |from: DateTime<Utc>, to: DateTime<Utc>| {
+            u64::try_from(to.signed_duration_since(from).num_milliseconds()).unwrap_or(0)
+        };
+        let mut open: HashMap<uuid::Uuid, SessionRecord> = HashMap::new();
+        let mut closed: Vec<SessionRecord> = Vec::new();
+        for e in events {
+            let Some(id) = e.session_id else { continue };
+            match e.kind {
+                AuditKind::SessionStarted => {
+                    open.insert(
+                        id,
+                        SessionRecord {
+                            profile: e.message.clone(),
+                            started_at: e.at,
+                            planned_ms: ms(e, "duration_ms").unwrap_or(0),
+                            focused_ms: 0,
+                            hard: e
+                                .extra
+                                .get("hard_mode")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(false),
+                            outcome: SessionOutcome::Unknown,
+                        },
+                    );
+                }
+                AuditKind::SessionExtended => {
+                    if let (Some(r), Some(total)) = (open.get_mut(&id), ms(e, "duration_ms")) {
+                        r.planned_ms = total;
+                    }
+                }
+                AuditKind::SessionCompleted
+                | AuditKind::SessionStopped
+                | AuditKind::SessionPanicked => {
+                    let Some(mut r) = open.remove(&id) else { continue };
+                    let wall = elapsed(r.started_at, e.at);
+                    match e.kind {
+                        AuditKind::SessionCompleted => {
+                            r.planned_ms = ms(e, "duration_ms").unwrap_or(r.planned_ms);
+                            r.focused_ms = r.planned_ms;
+                            r.outcome = SessionOutcome::Completed;
+                        }
+                        AuditKind::SessionStopped => {
+                            r.planned_ms = ms(e, "duration_ms").unwrap_or(r.planned_ms);
+                            r.focused_ms = ms(e, "progressed_ms").unwrap_or(wall).min(r.planned_ms);
+                            r.outcome = SessionOutcome::Stopped;
+                        }
+                        _ => {
+                            r.focused_ms = wall.min(r.planned_ms);
+                            r.outcome = SessionOutcome::Emergency;
+                        }
+                    }
+                    closed.push(r);
+                }
+                _ => {}
+            }
+        }
+        for (id, mut r) in open {
+            r.focused_ms = elapsed(r.started_at, now).min(r.planned_ms);
+            r.outcome =
+                if active == Some(id) { SessionOutcome::Running } else { SessionOutcome::Unknown };
+            closed.push(r);
+        }
+        closed.retain(|r| {
+            let end = r.started_at
+                + chrono::Duration::milliseconds(
+                    i64::try_from(r.focused_ms).unwrap_or(i64::MAX / 2),
+                );
+            r.started_at < until && (end > since || (r.started_at >= since && r.focused_ms == 0))
+        });
+        closed.sort_by_key(|r| r.started_at);
+        closed
     }
 
     /// A session that ended before its time: stopped by hand or released
@@ -710,6 +846,154 @@ mod tests {
         assert_eq!(events.len(), 5);
         for event in events {
             assert!(event.message.starts_with("recent"));
+        }
+    }
+
+    mod history {
+        use super::super::stats::{sessions, SessionOutcome};
+        use super::super::*;
+        use chrono::TimeZone;
+
+        fn at(h: u32, m: u32) -> DateTime<Utc> {
+            Utc.with_ymd_and_hms(2026, 12, 21, h, m, 0).unwrap()
+        }
+
+        fn e(
+            kind: AuditKind,
+            id: Uuid,
+            msg: &str,
+            when: DateTime<Utc>,
+            extra: serde_json::Value,
+        ) -> AuditEvent {
+            AuditEvent { at: when, kind, session_id: Some(id), message: msg.into(), extra }
+        }
+
+        fn start(id: Uuid, when: DateTime<Utc>, mins: u64, hard: bool) -> AuditEvent {
+            e(
+                AuditKind::SessionStarted,
+                id,
+                "deep",
+                when,
+                serde_json::json!({ "duration_ms": mins * 60_000, "hard_mode": hard }),
+            )
+        }
+
+        #[test]
+        fn rebuilds_each_way_a_session_can_end() {
+            let (a, b, c, d) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+            let events = vec![
+                start(a, at(9, 0), 25, false),
+                e(
+                    AuditKind::SessionCompleted,
+                    a,
+                    "deep",
+                    at(9, 25),
+                    serde_json::json!({ "duration_ms": 25 * 60_000 }),
+                ),
+                start(b, at(10, 0), 30, false),
+                e(
+                    AuditKind::SessionStopped,
+                    b,
+                    "deep",
+                    at(10, 10),
+                    serde_json::json!({ "duration_ms": 30 * 60_000, "progressed_ms": 10 * 60_000 }),
+                ),
+                start(c, at(11, 0), 60, true),
+                e(
+                    AuditKind::SessionPanicked,
+                    c,
+                    "panic released",
+                    at(11, 20),
+                    serde_json::json!({ "profile": "deep" }),
+                ),
+                start(d, at(12, 0), 30, false),
+                e(
+                    AuditKind::SessionExtended,
+                    d,
+                    "deep",
+                    at(12, 5),
+                    serde_json::json!({ "duration_ms": 45 * 60_000 }),
+                ),
+            ];
+            let out = sessions(&events, at(0, 0), at(23, 59), at(12, 40), Some(d));
+            let got: Vec<_> = out
+                .iter()
+                .map(|r| (r.outcome, r.focused_ms / 60_000, r.planned_ms / 60_000))
+                .collect();
+            assert_eq!(
+                got,
+                vec![
+                    (SessionOutcome::Completed, 25, 25),
+                    (SessionOutcome::Stopped, 10, 30),
+                    (SessionOutcome::Emergency, 20, 60),
+                    (SessionOutcome::Running, 40, 45),
+                ]
+            );
+            assert!(out[2].hard);
+        }
+
+        #[test]
+        fn keeps_sessions_that_cross_the_window_edge_and_drops_the_rest() {
+            let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+            let events = vec![
+                start(a, at(8, 0), 120, false),
+                e(
+                    AuditKind::SessionCompleted,
+                    a,
+                    "deep",
+                    at(10, 0),
+                    serde_json::json!({ "duration_ms": 120 * 60_000 }),
+                ),
+                start(b, at(6, 0), 30, false),
+                e(
+                    AuditKind::SessionCompleted,
+                    b,
+                    "deep",
+                    at(6, 30),
+                    serde_json::json!({ "duration_ms": 30 * 60_000 }),
+                ),
+            ];
+            let out = sessions(&events, at(9, 0), at(12, 0), at(13, 0), None);
+            assert_eq!(out.len(), 1);
+            assert_eq!(out[0].started_at, at(8, 0));
+        }
+
+        #[test]
+        fn a_start_with_no_close_is_unknown_and_capped_at_its_plan() {
+            let a = Uuid::new_v4();
+            let out =
+                sessions(&[start(a, at(9, 0), 25, false)], at(0, 0), at(23, 0), at(15, 0), None);
+            assert_eq!(out[0].outcome, SessionOutcome::Unknown);
+            assert_eq!(out[0].focused_ms, 25 * 60_000);
+        }
+
+        #[test]
+        fn a_close_without_its_start_is_dropped() {
+            let a = Uuid::new_v4();
+            let events = vec![e(
+                AuditKind::SessionCompleted,
+                a,
+                "deep",
+                at(9, 0),
+                serde_json::json!({ "duration_ms": 60_000 }),
+            )];
+            assert!(sessions(&events, at(0, 0), at(23, 0), at(15, 0), None).is_empty());
+        }
+
+        #[test]
+        fn read_range_returns_only_the_window() {
+            let dir = tempfile::tempdir().unwrap();
+            let log = AuditLog::with_path(dir.path().join("a.sqlite3"));
+            log.append(AuditKind::DaemonRestarted, None, "x");
+            let now = Utc::now();
+            let inside = log
+                .read_range(now - chrono::Duration::minutes(1), now + chrono::Duration::minutes(1))
+                .unwrap();
+            assert_eq!(inside.len(), 1);
+            let before = log
+                .read_range(now - chrono::Duration::hours(2), now - chrono::Duration::hours(1))
+                .unwrap();
+            assert!(before.is_empty());
         }
     }
 }

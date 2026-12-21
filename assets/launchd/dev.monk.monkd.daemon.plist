@@ -25,6 +25,10 @@
     <string>__LOG__</string>
     <key>StandardErrorPath</key>
     <string>__LOG__</string>
+    <key>AssociatedBundleIdentifiers</key>
+    <array>
+        <string>dev.monk.menubar</string>
+    </array>
     <key>ProcessType</key>
     <string>Background</string>
     <key>UserName</key>

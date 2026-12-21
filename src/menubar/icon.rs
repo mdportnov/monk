@@ -25,10 +25,6 @@ const PX_H: u32 = 54;
 /// room against the neighbouring menu bar items.
 const FILL: f32 = 0.92;
 
-/// Idle is drawn at partial alpha: a template image is a mask, so less alpha
-/// reads as a dimmer mark rather than a different color.
-const IDLE_ALPHA: f32 = 0.6;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mark {
     Idle,
@@ -41,7 +37,6 @@ pub fn render(mark: Mark) -> Icon {
     let off_x = (PX_W as f32 - VIEW_W * scale) / 2.0;
     let off_y = (PX_H as f32 - VIEW_H * scale) / 2.0;
     let strokes = letter_m();
-    let alpha_scale = if mark == Mark::Idle { IDLE_ALPHA } else { 1.0 };
 
     let mut rgba = Vec::with_capacity((PX_W * PX_H * 4) as usize);
     for y in 0..PX_H {
@@ -60,7 +55,7 @@ pub fn render(mark: Mark) -> Icon {
                 Mark::Hard => d = d.min(block_cursor_distance(px, py)),
             }
             // One pixel of coverage across the edge, in device space.
-            let alpha = ((0.5 - d * scale).clamp(0.0, 1.0)) * alpha_scale;
+            let alpha = (0.5 - d * scale).clamp(0.0, 1.0);
             rgba.extend_from_slice(&[0, 0, 0, (alpha * 255.0).round() as u8]);
         }
     }

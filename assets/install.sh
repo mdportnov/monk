@@ -38,8 +38,10 @@ main() {
     version="${MONK_VERSION:-latest}"
 
     if [ "$version" = "latest" ]; then
-        version="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" \
-            | grep -o '"tag_name": *"[^"]*"' | head -1 | cut -d'"' -f4)"
+        # Not /releases/latest: the Android app releases from this repository
+        # too, and its `mobile-v*` tags would win. Newest desktop tag first.
+        version="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases?per_page=30" \
+            | grep -o '"tag_name": *"v[0-9][^"]*"' | head -1 | cut -d'"' -f4)"
         [ -n "$version" ] || err "could not resolve latest version (github api rate limit? set MONK_VERSION=vX.Y.Z)"
     fi
     # Release tags and asset names carry the `v`; accept MONK_VERSION with or

@@ -97,13 +97,10 @@ pub fn migrate_legacy_if_needed() {
     }
 }
 
-#[allow(unsafe_code)]
 fn chown_path_to_user(path: &Path, user: &str) {
     let Ok(Some(u)) = nix::unistd::User::from_name(user) else { return };
-    use std::os::unix::ffi::OsStrExt;
-    let Ok(c) = std::ffi::CString::new(path.as_os_str().as_bytes()) else { return };
-    unsafe {
-        let _ = libc::chown(c.as_ptr(), u.uid.as_raw(), u.gid.as_raw());
+    if let Err(e) = std::os::unix::fs::chown(path, Some(u.uid.as_raw()), Some(u.gid.as_raw())) {
+        tracing::warn!("chown failed for {}: {e}", path.display());
     }
 }
 
@@ -240,9 +237,17 @@ pub fn install_service(bin: &str) -> Result<String> {
         Command::new("launchctl").args(["bootstrap", "system"]).arg(SYSTEM_LAUNCHD_PLIST).status();
     match status {
         Ok(s) if s.success() => msgs.push("loaded via launchctl bootstrap system".into()),
-        _ => msgs.push(format!(
-            "manual start: `sudo launchctl bootstrap system {SYSTEM_LAUNCHD_PLIST}`"
-        )),
+        _ if service_loaded() => msgs.push("already loaded in launchd".into()),
+        // Usually monk is switched off under Login Items & Extensions → Allow
+        // in the Background; launchd then refuses the job. Saying "done" here
+        // would leave the user with a blocker that never blocks.
+        _ => {
+            return Err(Error::Other(format!(
+                "macOS did not start the background service. Turn monk on in System Settings → \
+                 General → Login Items & Extensions → Allow in the Background, then run `monk \
+                 service install` again. (launchctl bootstrap system {SYSTEM_LAUNCHD_PLIST} failed)"
+            )))
+        }
     }
 
     // Stable success marker — parsed by elevate_install_service to confirm
@@ -401,8 +406,18 @@ fn elevate_service_command(
 }
 
 /// The system service is installed and runs the binary we just handed it.
+/// Whether launchd has the daemon job loaded, readable without root.
+fn service_loaded() -> bool {
+    Command::new("launchctl")
+        .args(["print", &format!("system/{LAUNCHD_LABEL}")])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
 fn service_installed_at_this_version() -> bool {
-    if !Path::new(SYSTEM_LAUNCHD_PLIST).exists() {
+    if !Path::new(SYSTEM_LAUNCHD_PLIST).exists() || !service_loaded() {
         return false;
     }
     let Ok(out) = Command::new(SYSTEM_BIN).arg("--version").output() else { return false };

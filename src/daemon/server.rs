@@ -36,18 +36,25 @@ pub async fn run() -> Result<()> {
     pid.acquire()?;
     let _pid_guard = pid;
 
-    let config = Config::load()?;
-    // Daemon owns the canonical config file; materialize if missing so the
-    // user can find it on disk.
-    if let Ok(path) = crate::paths::config_file() {
-        if !path.exists() {
-            if let Err(e) = config.save_to(&path) {
-                tracing::warn!(?e, path = %path.display(), "could not write default config");
+    // The supervisor is synchronous by design (parking_lot locks, file and
+    // process work), so every call into it from here runs on the blocking
+    // pool. The runtime threads stay free for the socket, DNS and block page.
+    let supervisor = blocking(|| {
+        let config = Config::load()?;
+        // Daemon owns the canonical config file; materialize if missing so
+        // the user can find it on disk.
+        if let Ok(path) = crate::paths::config_file() {
+            if !path.exists() {
+                if let Err(e) = config.save_to(&path) {
+                    tracing::warn!(?e, path = %path.display(), "could not write default config");
+                }
             }
         }
-    }
-    let supervisor = Arc::new(Supervisor::new(config)?);
-    supervisor.restore()?;
+        let supervisor = Arc::new(Supervisor::new(config)?);
+        supervisor.restore()?;
+        Ok(supervisor)
+    })
+    .await?;
     let shutdown = Arc::new(Notify::new());
 
     #[cfg(windows)]
@@ -89,10 +96,15 @@ pub async fn run() -> Result<()> {
     let tick_shutdown = shutdown.clone();
     task_set.spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(1));
+        // A slow tick (an app that takes long to quit) must not be followed
+        // by a burst of catch-up ticks.
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
                 _ = interval.tick() => {
-                    if let Err(e) = tick_sup.tick() {
+                    let sup = tick_sup.clone();
+                    // Awaited, so ticks never overlap.
+                    if let Err(e) = blocking(move || sup.tick()).await {
                         tracing::warn!(?e, "tick failed");
                     }
                 }
@@ -133,7 +145,8 @@ pub async fn run() -> Result<()> {
                 // SIGHUP = "reload your config from disk." Standard unix
                 // daemon contract. Useful for picking up profile edits made
                 // by direct TOML editing without restarting.
-                match supervisor.reload_config() {
+                let sup = supervisor.clone();
+                match blocking(move || sup.reload_config()).await {
                     Ok(_) => tracing::info!("SIGHUP: config reloaded"),
                     Err(e) => tracing::warn!(?e, "SIGHUP: config reload failed"),
                 }
@@ -177,7 +190,12 @@ pub async fn run() -> Result<()> {
 
     shutdown.notify_waiters();
     task_set.shutdown().await;
-    supervisor.shutdown_cleanup();
+    let sup = supervisor.clone();
+    let _ = blocking(move || {
+        sup.shutdown_cleanup();
+        Ok(())
+    })
+    .await;
     drop(listener);
     #[cfg(not(windows))]
     {
@@ -244,15 +262,27 @@ async fn handle(
                 let req_id = short_id();
                 let kind = request_kind(&env.body);
                 let span = tracing::info_span!("ipc.req", conn = %conn_id, id = %req_id, kind);
-                let (resp, elapsed_us, ok) = span.in_scope(|| {
-                    let start = std::time::Instant::now();
-                    let resp = dispatch(env.body, &sup, &shutdown);
-                    let elapsed_us = start.elapsed().as_micros();
-                    let ok = !matches!(resp, Response::Error { .. });
-                    tracing::debug!(elapsed_us, ok, "ipc request handled");
-                    (resp, elapsed_us, ok)
-                });
-                let _ = (elapsed_us, ok);
+                let resp = {
+                    let (sup, shutdown) = (sup.clone(), shutdown.clone());
+                    let body = env.body;
+                    let joined = tokio::task::spawn_blocking(move || {
+                        let _enter = span.enter();
+                        let start = std::time::Instant::now();
+                        let resp = dispatch(body, &sup, &shutdown);
+                        let elapsed_us = start.elapsed().as_micros();
+                        let ok = !matches!(resp, Response::Error { .. });
+                        tracing::debug!(elapsed_us, ok, "ipc request handled");
+                        resp
+                    })
+                    .await;
+                    match joined {
+                        Ok(resp) => resp,
+                        Err(e) => {
+                            tracing::error!(?e, "ipc request handler panicked");
+                            Response::Error { message: "internal error".into() }
+                        }
+                    }
+                };
                 let out = Envelope { v: PROTOCOL_VERSION, body: resp };
                 let payload = serde_json::to_vec(&out)?;
                 sink.send(payload.into()).await.map_err(|e| Error::Ipc(e.to_string()))?;
@@ -261,6 +291,16 @@ async fn handle(
         }
     }
     Ok(())
+}
+
+/// Runs synchronous supervisor work on tokio's blocking pool. A panic there
+/// becomes an error instead of taking the runtime down.
+async fn blocking<T, F>(f: F) -> Result<T>
+where
+    F: FnOnce() -> Result<T> + Send + 'static,
+    T: Send + 'static,
+{
+    tokio::task::spawn_blocking(f).await.map_err(|e| Error::Other(format!("blocking task: {e}")))?
 }
 
 fn short_id() -> String {
@@ -285,6 +325,7 @@ fn request_kind(req: &Request) -> &'static str {
         Request::ModeDetail { .. } => "ModeDetail",
         Request::SaveMode { .. } => "SaveMode",
         Request::DeleteMode { .. } => "DeleteMode",
+        Request::History { .. } => "History",
         Request::GetGeneral => "GetGeneral",
         Request::UpdateGeneral { .. } => "UpdateGeneral",
         Request::ResetAll => "ResetAll",
@@ -367,6 +408,10 @@ fn dispatch(req: Request, sup: &Arc<Supervisor>, shutdown: &Arc<Notify>) -> Resp
         },
         Request::DeleteMode { name } => match sup.delete_mode(&name) {
             Ok(()) => Response::Ok,
+            Err(e) => Response::Error { message: describe(&e) },
+        },
+        Request::History { since, until } => match sup.history(since, until) {
+            Ok(sessions) => Response::History { sessions },
             Err(e) => Response::Error { message: describe(&e) },
         },
         Request::GetGeneral => Response::General(sup.get_general()),

@@ -67,21 +67,10 @@ pub(crate) mod unix_shared {
         Some((uid, gid))
     }
 
-    #[allow(unsafe_code)]
     pub fn chown_to_sudo_user(path: &Path) {
-        use std::os::unix::ffi::OsStrExt;
         let Some((uid, gid)) = sudo_user_ids() else { return };
-        if let Ok(c) = std::ffi::CString::new(path.as_os_str().as_bytes()) {
-            unsafe {
-                let result = libc::lchown(c.as_ptr(), uid, gid);
-                if result != 0 {
-                    tracing::warn!(
-                        "chown failed for {}: errno {}",
-                        path.display(),
-                        std::io::Error::last_os_error()
-                    );
-                }
-            }
+        if let Err(e) = std::os::unix::fs::lchown(path, Some(uid), Some(gid)) {
+            tracing::warn!("chown failed for {}: {e}", path.display());
         }
     }
 }

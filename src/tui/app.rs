@@ -1203,9 +1203,8 @@ pub fn unique_mode_name(base: &str, taken: &std::collections::BTreeSet<String>) 
 }
 
 #[cfg(unix)]
-#[allow(unsafe_code)]
 fn is_root() -> bool {
-    unsafe { libc::geteuid() == 0 }
+    nix::unistd::geteuid().is_root()
 }
 #[cfg(not(unix))]
 fn is_root() -> bool {

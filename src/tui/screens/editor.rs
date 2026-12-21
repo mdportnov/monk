@@ -62,12 +62,16 @@ pub struct EditorState {
 
 pub const COLOR_PALETTE: &[(&str, &str)] = &[
     ("none", "—"),
-    ("blue", "blue"),
-    ("cyan", "cyan"),
-    ("green", "green"),
-    ("amber", "amber"),
-    ("violet", "violet"),
     ("red", "red"),
+    ("orange", "orange"),
+    ("amber", "amber"),
+    ("lime", "lime"),
+    ("green", "green"),
+    ("cyan", "cyan"),
+    ("blue", "blue"),
+    ("indigo", "indigo"),
+    ("violet", "violet"),
+    ("pink", "pink"),
 ];
 
 pub fn palette_index(color: &Option<String>) -> usize {
@@ -740,8 +744,9 @@ fn draw_editor_field(f: &mut Frame, area: Rect, editor: &EditorState, field: Edi
 
 fn draw_color_swatch(f: &mut Frame, area: Rect, editor: &EditorState, focused: bool) {
     let mut spans: Vec<Span> = Vec::new();
-    for (i, (key, label)) in COLOR_PALETTE.iter().enumerate() {
+    for (i, (key, _)) in COLOR_PALETTE.iter().enumerate() {
         let is_sel = i == editor.color_idx;
+        let label = if *key == "none" { "—" } else { "●" };
         let col = palette_color(key);
         let mut style = Style::default().fg(col);
         if is_sel {
@@ -750,7 +755,6 @@ fn draw_color_swatch(f: &mut Frame, area: Rect, editor: &EditorState, focused: b
             style = style.add_modifier(Modifier::DIM);
         }
         spans.push(Span::styled(format!(" {label} "), style));
-        spans.push(Span::raw(" "));
     }
     f.render_widget(Paragraph::new(Line::from(spans)), area);
 }
@@ -775,6 +779,10 @@ pub fn palette_color(key: &str) -> Color {
         "amber" => Color::Rgb(220, 180, 90),
         "violet" => Color::Rgb(180, 140, 220),
         "red" => Color::Rgb(220, 110, 110),
+        "orange" => Color::Rgb(232, 145, 85),
+        "lime" => Color::Rgb(170, 205, 95),
+        "indigo" => Color::Rgb(130, 135, 230),
+        "pink" => Color::Rgb(225, 125, 175),
         _ => DIM,
     }
 }

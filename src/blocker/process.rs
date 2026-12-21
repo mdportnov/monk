@@ -285,9 +285,6 @@ fn matches_process(
 /// still fires instead of silently leaking the app. This only relaxes matching
 /// for the truncated case; exact comparison is required otherwise.
 fn comm_matches(name_lower: &str, expected_lower: &str) -> bool {
-    if name_lower == expected_lower {
-        return true;
-    }
     #[cfg(target_os = "linux")]
     {
         const COMM_MAX: usize = 15;
@@ -295,7 +292,7 @@ fn comm_matches(name_lower: &str, expected_lower: &str) -> bool {
             return expected_lower.as_bytes().starts_with(name_lower.as_bytes());
         }
     }
-    false
+    name_lower == expected_lower
 }
 
 fn bundle_root_of(exec_path: &Path) -> Option<PathBuf> {

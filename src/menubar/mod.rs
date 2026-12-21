@@ -720,6 +720,7 @@ fn brand_catalog() -> Vec<BrandView> {
             .into_iter()
             .map(|b| BrandView {
                 apps: b.current_platform_apps().to_vec(),
+                domains: b.domains.clone(),
                 id: b.qualified(),
                 name: b.name,
                 icon: b.icon,
@@ -1014,6 +1015,7 @@ fn worker(rx: mpsc::Receiver<Cmd>, proxy: EventLoopProxy<UserEvent>) {
     // a login item can start with seconds of uptime. `None` also states the
     // thing directly: no full refresh has happened yet.
     let mut last_full: Option<Instant> = None;
+    let mut slow_polls = 0u32;
     loop {
         let mut force_full = false;
         let request = match rx.recv_timeout(POLL_INTERVAL) {
@@ -1106,7 +1108,19 @@ fn worker(rx: mpsc::Receiver<Cmd>, proxy: EventLoopProxy<UserEvent>) {
         }
 
         let full = force_full || last_full.is_none_or(|at| at.elapsed() >= FULL_REFRESH);
-        let snap = rt.block_on(fetch(full));
+        let snap = match rt.block_on(fetch(full)) {
+            Poll::State(snap) => {
+                slow_polls = 0;
+                *snap
+            }
+            // A busy service is not a stopped one: keep showing what we last
+            // knew, and only call it down when it stays silent.
+            Poll::Slow if slow_polls + 1 < SLOW_POLLS_BEFORE_DOWN => {
+                slow_polls += 1;
+                continue;
+            }
+            Poll::Slow => Snapshot::down(),
+        };
         if full && snap.daemon_ok {
             last_full = Some(Instant::now());
         }
@@ -1116,26 +1130,44 @@ fn worker(rx: mpsc::Receiver<Cmd>, proxy: EventLoopProxy<UserEvent>) {
     }
 }
 
-async fn fetch(full: bool) -> Snapshot {
-    let mut snap = Snapshot {
-        daemon_ok: false,
-        session: None,
-        hard: None,
-        modes: None,
-        next_scheduled: None,
-        general: None,
-        used_24h: None,
-    };
+/// How many status polls in a row may time out before the popover says the
+/// service is off. At the 2 s poll interval plus a 3 s timeout that is about
+/// fifteen seconds of silence.
+const SLOW_POLLS_BEFORE_DOWN: u32 = 3;
+
+enum Poll {
+    State(Box<Snapshot>),
+    /// The service is there but did not answer in time.
+    Slow,
+}
+
+impl Snapshot {
+    fn down() -> Self {
+        Snapshot {
+            daemon_ok: false,
+            session: None,
+            hard: None,
+            modes: None,
+            next_scheduled: None,
+            general: None,
+            used_24h: None,
+        }
+    }
+}
+
+async fn fetch(full: bool) -> Poll {
+    let mut snap = Snapshot::down();
     match ipc::send(&Request::Status).await {
         Ok(Response::Status { active, hard_mode, .. }) => {
             snap.daemon_ok = true;
             snap.session = active.map(|s| *s);
             snap.hard = hard_mode.map(|h| *h);
         }
-        Ok(_) | Err(_) => return snap,
+        Err(crate::Error::Ipc(message)) if message.contains("timeout") => return Poll::Slow,
+        Ok(_) | Err(_) => return Poll::State(Box::new(snap)),
     }
     if !full {
-        return snap;
+        return Poll::State(Box::new(snap));
     }
     if let Ok(Response::Modes { modes }) = ipc::send(&Request::ListModes).await {
         snap.used_24h = Some(modes.iter().fold(Duration::ZERO, |acc, m| acc + m.stats.used_24h));
@@ -1147,7 +1179,7 @@ async fn fetch(full: bool) -> Snapshot {
     if let Ok(Response::General(general)) = ipc::send(&Request::GetGeneral).await {
         snap.general = Some(general);
     }
-    snap
+    Poll::State(Box::new(snap))
 }
 
 fn fmt_duration(d: Duration) -> String {

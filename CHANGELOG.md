@@ -52,8 +52,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Requests that change state wait up to 20 s for the service instead of 3 s,
   so saving a routine on a busy machine no longer reports a failure for a
   change that went through.
-- The routine editor no longer lists an app twice when a picked brand
-  already blocks it.
+- The routine editor no longer lists an app or a site twice when a picked
+  brand already blocks it.
+- One slow status reply no longer makes the menu bar or the TUI say the
+  background service is off; that takes several in a row.
 
 ## [0.4.1] - 2026-11-06
 

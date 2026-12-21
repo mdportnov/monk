@@ -1350,9 +1350,18 @@ fn spawn_refresh_worker(
     shutdown: std::sync::Arc<tokio::sync::Notify>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
+        // A status poll that times out means a busy service, not a stopped
+        // one: keep the last picture until it stays silent for a while.
+        let mut slow = 0u32;
         loop {
-            let next = refresh_once().await;
-            *snapshot.write() = next;
+            match refresh_once().await {
+                Some(next) => {
+                    slow = 0;
+                    *snapshot.write() = next;
+                }
+                None if slow + 1 < SLOW_POLLS_BEFORE_DOWN => slow += 1,
+                None => *snapshot.write() = Snapshot { fetched: true, ..Snapshot::default() },
+            }
 
             tokio::select! {
                 _ = shutdown.notified() => break,
@@ -1363,7 +1372,10 @@ fn spawn_refresh_worker(
     })
 }
 
-async fn refresh_once() -> Snapshot {
+const SLOW_POLLS_BEFORE_DOWN: u32 = 4;
+
+/// `None` when the service is up but too slow to answer the status poll.
+async fn refresh_once() -> Option<Snapshot> {
     let mut snap = Snapshot { fetched: true, ..Snapshot::default() };
     match ipc::send(&Request::Status).await {
         Ok(Response::Status { active, hard_mode, .. }) => {
@@ -1371,7 +1383,8 @@ async fn refresh_once() -> Snapshot {
             snap.active = active.map(|b| *b);
             snap.hard_mode = hard_mode.map(|b| *b);
         }
-        _ => return snap,
+        Err(crate::Error::Ipc(message)) if message.contains("timeout") => return None,
+        _ => return Some(snap),
     }
     if let Ok(Response::Modes { modes }) = ipc::send(&Request::ListModes).await {
         if let Some(session) = &snap.active {
@@ -1391,5 +1404,5 @@ async fn refresh_once() -> Snapshot {
             snap.next_scheduled = Some((p, t));
         }
     }
-    snap
+    Some(snap)
 }

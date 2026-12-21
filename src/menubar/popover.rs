@@ -148,6 +148,8 @@ pub struct BrandView {
     /// This Mac's app ids the brand already blocks, so the editor does not
     /// list them a second time on their own.
     pub apps: Vec<String>,
+    /// Domains the brand already blocks, for the same reason.
+    pub domains: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

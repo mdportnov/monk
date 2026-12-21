@@ -1010,14 +1010,14 @@
     go("editor");
     if (!name) setTimeout(() => current()?.querySelector('input[data-field="name"]')?.focus(), 340);
   }
-  const snapshot = () => JSON.stringify([ed.name.trim(), ed.color, [...ed.brands].sort(), [...ed.sites].sort(), ed.apps.filter((a) => !coveredApps().has(a)).sort(),
+  const snapshot = () => JSON.stringify([ed.name.trim(), ed.color, [...ed.brands].sort(), ownSites().sort(), ownApps().sort(),
     ed.schedule ? [ed.schedule.enabled, [...ed.schedule.days].sort(), ed.schedule.start, ed.schedule.end] : null]);
   const dirty = () => !!ed && (snapshot() !== ed.snap || !!pendingSite());
   const DOMAIN = /^[a-z0-9-]+(\.[a-z0-9-]+)+$/;
   // A domain typed into search but never confirmed with Enter.
   function pendingSite() {
     const host = (ed?.query || "").trim().toLowerCase().replace(/^https?:\/\//, "").split("/")[0];
-    return DOMAIN.test(host) && !ed.sites.includes(host) ? host : null;
+    return DOMAIN.test(host) && !ed.sites.includes(host) && !coveredSites().has(host) ? host : null;
   }
   // Everything that stops a save, keyed by the field it belongs to.
   function problems() {
@@ -1047,7 +1047,7 @@
     const confirmDel = Date.now() < ed.confirmDelete;
     const pr = ed.tried ? problems() : {};
     const err = (k) => (pr[k] ? `<div class="field-err" data-key="err-${k}">${pr[k]}</div>` : "");
-    const n = ed.brands.length + ed.sites.length + ed.apps.filter((a) => !coveredApps().has(a)).length;
+    const n = ed.brands.length + ownSites().length + ownApps().length;
     return subHeader(title) + `
       ${ed.askLeave ? `<div class="leave" data-key="leave"><span class="grow">${t("unsaved")}</span>
         <button class="mini ghost" data-act="discard">${t("discard")}</button><button class="mini" data-act="save">${t("save")}</button></div>` : ""}
@@ -1082,8 +1082,8 @@
   function vPicked() {
     const pills = [
       ...ed.brands.map((id) => { const b = brandById(id); return pill("brand", id, `${b?.icon ? b.icon + " " : ""}${b?.name ?? id}`); }),
-      ...ed.sites.map((s) => pill("site", s, `${I.globe} ${s}`)),
-      ...ed.apps.filter((id) => !coveredApps().has(id)).map((id) => pill("app", id, appById(id)?.label ?? id)),
+      ...ownSites().map((s) => pill("site", s, `${I.globe} ${s}`)),
+      ...ownApps().map((id) => pill("app", id, appById(id)?.label ?? id)),
     ];
     return pills.length ? pills.join("") : `<div class="muted">${t("picked_empty")}</div>`;
   }
@@ -1093,7 +1093,7 @@
     const out = [];
     const host = q.replace(/^https?:\/\//, "").split("/")[0];
     if (/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(host)) {
-      out.push({ kind: "site", id: host, label: t("add_site", { site: host }), ico: I.globe, on: ed.sites.includes(host) });
+      out.push({ kind: "site", id: host, label: t("add_site", { site: host }), ico: I.globe, on: ed.sites.includes(host) || coveredSites().has(host) });
     }
     for (const b of brands) {
       if ([b.name, b.id.split(".").pop(), ...(b.aliases || [])].some((x) => x.toLowerCase().includes(q)))
@@ -1128,13 +1128,16 @@
   }
   // App ids that a picked brand already blocks.
   const coveredApps = () => new Set(ed.brands.flatMap((id) => brandById(id)?.apps || []));
+  const coveredSites = () => new Set(ed.brands.flatMap((id) => brandById(id)?.domains || []));
+  const ownSites = () => { const cov = coveredSites(); return ed.sites.filter((x) => !cov.has(x)); };
+  const ownApps = () => { const cov = coveredApps(); return ed.apps.filter((x) => !cov.has(x)); };
   function toggleItem(kind, id) {
-    if (kind === "app" && coveredApps().has(id)) return;
+    if ((kind === "app" && coveredApps().has(id)) || (kind === "site" && coveredSites().has(id))) return;
     const key = kind === "brand" ? "brands" : kind === "site" ? "sites" : "apps";
     const list = ed[key];
     const i = list.indexOf(id);
     if (i >= 0) list.splice(i, 1); else list.push(id);
-    if (kind === "brand" && i < 0) { const cov = coveredApps(); ed.apps = ed.apps.filter((a) => !cov.has(a)); }
+    if (kind === "brand" && i < 0) { ed.apps = ownApps(); ed.sites = ownSites(); }
   }
 
   /* ---------- draw ---------- */
@@ -1319,7 +1322,8 @@
   function setPending(what) {
     pending = what;
     clearTimeout(pendingTimer);
-    pendingTimer = setTimeout(() => { pending = null; draw(); }, 6000);
+    // As long as the client waits for a write (WRITE_TIMEOUT in ipc) plus a poll.
+    pendingTimer = setTimeout(() => { pending = null; draw(); }, 24000);
   }
   function clearPending() { pending = null; clearTimeout(pendingTimer); }
   const running = () => ed?.original && view?.session?.profile === ed.original;
@@ -1341,7 +1345,7 @@
     toastText = null;
     draw();
     post({ type: "saveRoutine", original: ed.original, draft: {
-      name: ed.name.trim(), color: ed.color, brands: ed.brands, sites: ed.sites, apps: ed.apps.filter((a) => !coveredApps().has(a)),
+      name: ed.name.trim(), color: ed.color, brands: ed.brands, sites: ownSites(), apps: ownApps(),
       schedule: s ? { enabled: s.enabled, days: DAYS.filter((d) => s.days.includes(d)), start: s.start, end: s.end } : null,
     } });
   }

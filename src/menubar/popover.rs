@@ -145,6 +145,9 @@ pub struct BrandView {
     pub category: String,
     /// Other spellings the search should find, e.g. the Cyrillic name.
     pub aliases: Vec<String>,
+    /// This Mac's app ids the brand already blocks, so the editor does not
+    /// list them a second time on their own.
+    pub apps: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

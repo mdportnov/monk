@@ -719,6 +719,7 @@ fn brand_catalog() -> Vec<BrandView> {
         Ok(brands) => brands
             .into_iter()
             .map(|b| BrandView {
+                apps: b.current_platform_apps().to_vec(),
                 id: b.qualified(),
                 name: b.name,
                 icon: b.icon,
@@ -990,6 +991,12 @@ fn installed_apps() -> Vec<AppView> {
 /// is open, in Notification Center otherwise. Never only in the log.
 fn reject(proxy: &EventLoopProxy<UserEvent>, message: String) {
     tracing::warn!(%message, "menu bar action rejected");
+    // A late reply is not a refusal: the service usually finished the job.
+    let message = if message.contains("daemon read timeout") {
+        crate::i18n::t!("popover.err_slow").to_string()
+    } else {
+        message
+    };
     if proxy.send_event(UserEvent::Rejected(message.clone())).is_err() {
         notify::scripted(&crate::i18n::t!("menubar.action_failed"), &message);
     }

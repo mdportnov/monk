@@ -21,6 +21,26 @@ use crate::{Error, Result};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const READ_TIMEOUT: Duration = Duration::from_secs(3);
+/// Requests that change state can be slow on a busy machine: they write the
+/// config, rewrite the hosts file or end processes. Giving up on them early
+/// tells the user something failed when it most likely went through.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(20);
+const HISTORY_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn reply_timeout(req: &Request) -> Duration {
+    match req {
+        Request::Ping
+        | Request::Status
+        | Request::List
+        | Request::ListModes
+        | Request::ModeStats { .. }
+        | Request::GetGeneral
+        | Request::GetConfig
+        | Request::NextScheduled => READ_TIMEOUT,
+        Request::History { .. } | Request::ModeDetail { .. } => HISTORY_TIMEOUT,
+        _ => WRITE_TIMEOUT,
+    }
+}
 
 fn socket_name() -> Result<interprocess::local_socket::Name<'static>> {
     #[cfg(windows)]
@@ -64,7 +84,7 @@ pub async fn send(req: &Request) -> Result<Response> {
     let payload = serde_json::to_vec(&env)?;
     sink.send(payload.into()).await.map_err(|e| Error::Ipc(e.to_string()))?;
 
-    let frame = tokio::time::timeout(READ_TIMEOUT, source.next())
+    let frame = tokio::time::timeout(reply_timeout(req), source.next())
         .await
         .map_err(|_| Error::Ipc("daemon read timeout".into()))?
         .ok_or_else(|| Error::Ipc("eof before response".into()))?

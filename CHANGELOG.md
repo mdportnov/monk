@@ -49,6 +49,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that could not block anything; it now installs the service with an admin
   prompt.
 - No more `unsafe` for `chown`/`geteuid` on Unix.
+- Requests that change state wait up to 20 s for the service instead of 3 s,
+  so saving a routine on a busy machine no longer reports a failure for a
+  change that went through.
+- The routine editor no longer lists an app twice when a picked brand
+  already blocks it.
 
 ## [0.4.1] - 2026-11-06
 

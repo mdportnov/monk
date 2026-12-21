@@ -612,3 +612,4 @@ popover:
   created_note: "“%{name}” is ready. Pick the minutes and press Start."
   saved_note: "“%{name}” saved."
   deleted_note: "“%{name}” deleted."
+  err_slow: "The background service took too long to answer. The change has most likely gone through: check before trying again."
